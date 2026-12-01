@@ -33,6 +33,8 @@ import {
 } from '@/services/chartsApi';
 import { Song } from '@/types/music';
 import { ChartDetailModal } from './charts/ChartDetailModal';
+import { ChartPlatformLogo } from './charts/ChartPlatformLogo';
+import { prewarmChartSongs } from '@/services/audioStreamResolver';
 
 const { width: WINDOW_WIDTH } = Dimensions.get('window');
 
@@ -131,11 +133,7 @@ const DirectPlatformHeader = React.memo<DirectPlatformHeaderProps>(
             {/* Right Chart Metadata */}
             <View style={styles.directMetaRight}>
               <View style={styles.directPlatformBadgeRow}>
-                <View style={[styles.directPlatformBadge, { backgroundColor: platformAccent }]}>
-                  <Text style={styles.directPlatformBadgeText}>
-                    {directMeta.platformLabel.toUpperCase()}
-                  </Text>
-                </View>
+                <ChartPlatformLogo platform={directMeta.platform} size={26} />
                 <View style={styles.directLiveTag}>
                   <View style={[styles.directLiveDot, { backgroundColor: platformAccent }]} />
                   <Text style={[styles.directLiveTagText, { color: platformAccent }]}>LIVE</Text>
@@ -355,6 +353,13 @@ export const MobileChartsScreen: React.FC<MobileChartsScreenProps> = () => {
     return payload.tracks.map((t) => chartTrackToSong(t, directMeta?.title));
   }, [directChartId, platformCharts, directMeta?.title]);
 
+  // Pre-warm top direct chart tracks so JioSaavn CDN URLs are cached before locking phone
+  useEffect(() => {
+    if (directSongs.length > 0) {
+      prewarmChartSongs(directSongs, 12).catch(() => {});
+    }
+  }, [directSongs]);
+
   // Filter songs based on search query inside the direct platform
   const filteredDirectSongs: Song[] = useMemo(() => {
     if (!platformSearchQuery.trim()) return directSongs;
@@ -401,6 +406,7 @@ export const MobileChartsScreen: React.FC<MobileChartsScreenProps> = () => {
         const payload = await fetchChartDetail(meta.id);
         if (payload && payload.tracks && payload.tracks.length > 0) {
           const songs = payload.tracks.map((t) => chartTrackToSong(t, meta.title));
+          prewarmChartSongs(songs, 10).catch(() => {});
           playSong(songs[0], songs);
         }
       } catch (err) {
@@ -651,9 +657,7 @@ export const MobileChartsScreen: React.FC<MobileChartsScreenProps> = () => {
 
                       {/* Hero Card Badges */}
                       <View style={styles.heroTopBadges}>
-                        <View style={[styles.heroPlatformTag, { backgroundColor: spotlightItem.accentColor }]}>
-                          <Text style={styles.heroPlatformTagText}>{spotlightItem.platformLabel}</Text>
-                        </View>
+                        <ChartPlatformLogo platform={spotlightItem.platform} size={32} />
                         <View style={styles.heroHotTag}>
                           <Ionicons name="flame" size={12} color="#F59E0B" style={{ marginRight: 4 }} />
                           <Text style={styles.heroHotTagText}>
@@ -738,9 +742,12 @@ export const MobileChartsScreen: React.FC<MobileChartsScreenProps> = () => {
                           pointerEvents="none"
                         />
 
-                        <View style={styles.cityCardTopBadge}>
-                          <Ionicons name="location-sharp" size={11} color="#FFFFFF" style={{ marginRight: 3 }} />
-                          <Text style={styles.cityCardTopBadgeText}>{city.city}</Text>
+                        <View style={styles.cityCardTopRow}>
+                          <ChartPlatformLogo platform={city.platform} size={22} />
+                          <View style={styles.cityCardTopBadge}>
+                            <Ionicons name="location-sharp" size={11} color="#FFFFFF" style={{ marginRight: 3 }} />
+                            <Text style={styles.cityCardTopBadgeText}>{city.city}</Text>
+                          </View>
                         </View>
 
                         <View style={styles.cityCardBottom}>
@@ -813,9 +820,7 @@ export const MobileChartsScreen: React.FC<MobileChartsScreenProps> = () => {
                           pointerEvents="none"
                         />
 
-                        <View style={[styles.platformBadgeSmall, { backgroundColor: item.accentColor }]}>
-                          <Text style={styles.platformBadgeSmallText}>{item.platformLabel}</Text>
-                        </View>
+                        <ChartPlatformLogo platform={item.platform} size={28} />
 
                         <View style={styles.editorialCardBottom}>
                           <Text style={styles.editorialCardTitle} numberOfLines={1}>
@@ -890,9 +895,7 @@ export const MobileChartsScreen: React.FC<MobileChartsScreenProps> = () => {
                             pointerEvents="none"
                           />
 
-                          <View style={[styles.platformBadgeSmall, { backgroundColor: item.accentColor }]}>
-                            <Text style={styles.platformBadgeSmallText}>{item.badge}</Text>
-                          </View>
+                          <ChartPlatformLogo platform={item.platform} size={28} />
 
                           <View style={styles.editorialCardBottom}>
                             <Text style={styles.editorialCardTitle} numberOfLines={1}>
@@ -954,11 +957,17 @@ export const MobileChartsScreen: React.FC<MobileChartsScreenProps> = () => {
                         pointerEvents="none"
                       />
 
-                      <View style={[styles.platformBadgeSmall, { backgroundColor: item.accentColor }]}>
-                        <Text style={styles.platformBadgeSmallText}>
-                          {item.city ? `📍 ${item.city}` : item.badge || item.platformLabel}
-                        </Text>
-                      </View>
+                      {item.city ? (
+                        <View style={styles.cityCardTopRow}>
+                          <ChartPlatformLogo platform={item.platform} size={24} />
+                          <View style={styles.cityCardTopBadge}>
+                            <Ionicons name="location-sharp" size={11} color="#FFFFFF" style={{ marginRight: 3 }} />
+                            <Text style={styles.cityCardTopBadgeText}>{item.city}</Text>
+                          </View>
+                        </View>
+                      ) : (
+                        <ChartPlatformLogo platform={item.platform} size={28} />
+                      )}
 
                       <View style={styles.editorialCardBottom}>
                         <Text style={styles.editorialCardTitle} numberOfLines={1}>
@@ -1440,6 +1449,12 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.35,
     shadowRadius: 6,
     elevation: 5,
+  },
+  cityCardTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    width: '100%',
   },
   cityCardTopBadge: {
     flexDirection: 'row',

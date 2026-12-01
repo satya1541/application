@@ -11,10 +11,12 @@ import { AuthModal } from '@/components/auth/AuthModal';
 import { ProfileModal } from '@/components/profile/ProfileModal';
 import { MonthlyReplayController } from '@/components/profile/MonthlyReplayController';
 import { UpdateNotificationBanner } from '@/components/common/UpdateNotificationBanner';
+import { ApkUpdateModal } from '@/components/common/ApkUpdateModal';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { initCacheLifecycle } from '@/services/cacheManager';
 import { initOrientationAsync } from '@/services/orientationManager';
 import { initUpdateManager } from '@/services/updateService';
+import { initApkUpdateManager } from '@/services/apkUpdateService';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import { VideoPlayerProvider } from '@/contexts/VideoPlayerContext';
 import { GlobalVideoPlayer } from '@/components/video/GlobalVideoPlayer';
@@ -30,8 +32,10 @@ export default function RootLayout() {
     SplashScreen.hideAsync().catch(() => {});
     initOrientationAsync();
     initUpdateManager();
+    const cleanupApkUpdates = initApkUpdateManager();
     const cleanupCache = initCacheLifecycle();
     return () => {
+      cleanupApkUpdates();
       cleanupCache();
     };
   }, []);
@@ -51,6 +55,7 @@ export default function RootLayout() {
                   <ProfileModal />
                   <MonthlyReplayController />
                   <UpdateNotificationBanner />
+                  <ApkUpdateModal />
                 </VideoPlayerProvider>
               </AudioProvider>
             </AuthProvider>

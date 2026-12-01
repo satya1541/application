@@ -11,7 +11,7 @@ import {
 import { SafeStorage } from '@/services/storage';
 import { Song, RepeatMode, AudioAcousticProfile } from '@/types/music';
 import { INITIAL_SONGS, ACOUSTIC_PROFILES } from '@/services/musicCatalog';
-import { resolveStreamUrl, prewarmUpcomingQueue } from '@/services/audioStreamResolver';
+import { resolveStreamUrl, resolveFallbackStreamUrl, prewarmUpcomingQueue } from '@/services/audioStreamResolver';
 import {
   triggerOpenFullPlayer,
   triggerCloseFullPlayer,
@@ -29,7 +29,6 @@ import { recordHistoryEntry } from '@/services/historyService';
 import {
   recordGorseFeedback,
   getGorseRecommendedSongs,
-  getGorseSimilarSongs,
 } from '@/services/gorseService';
 import {
   getStoredLikedSongs,
@@ -245,6 +244,21 @@ export function applyPlayerAcoustics(
   } catch { }
 }
 
+function buildAudioSource(url: string) {
+  if (url && url.includes('googlevideo.com')) {
+    return {
+      uri: url,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+        Origin: 'https://www.youtube.com',
+        Referer: 'https://www.youtube.com/',
+      },
+    };
+  }
+  return url;
+}
+
 export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentSong, setCurrentSong] = useState<Song | null>(null);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -359,6 +373,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Dual-player architecture for true overlapping crossfade & 0ms gapless
   const preloadedPlayerRef = useRef<AudioPlayer | null>(null);
   const preloadedSongRef = useRef<Song | null>(null);
+  const preloadedUrlRef = useRef<string>('');
   const preloadingInProgressRef = useRef<boolean>(false);
   const crossfadeIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isTransitioningRef = useRef<boolean>(false);
@@ -389,6 +404,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       preloadedPlayerRef.current = null;
     }
     preloadedSongRef.current = null;
+    preloadedUrlRef.current = '';
     preloadingInProgressRef.current = false;
     isTransitioningRef.current = false;
   }, []);
@@ -409,6 +425,10 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // song that needs to play, so we can retry when the app returns to foreground.
   const pendingNextTrackRef = useRef<Song | null>(null);
   const bgAdvanceFailedRef = useRef<boolean>(false);
+  const activeStreamUrlRef = useRef<string>('');
+  const errorRecoveryTrackIdRef = useRef<string | null>(null);
+  const isRecoveringErrorRef = useRef<boolean>(false);
+  const consecutiveErrorSkipsRef = useRef<number>(0);
 
   // Playback generation counter: prevents race conditions when songs are tapped rapidly.
   // Each loadAndPlayTrack call increments this; stale async callbacks abort if their
@@ -449,6 +469,20 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const sub = AppState.addEventListener('change', (nextState) => {
       appStateRef.current = nextState;
       if (nextState === 'active') {
+        // Recovery: if a song ended or errored while locked (background network throttled), retry now
+        if (bgAdvanceFailedRef.current) {
+          const pendingSong = pendingNextTrackRef.current;
+          pendingNextTrackRef.current = null;
+          bgAdvanceFailedRef.current = false;
+          if (pendingSong) {
+            console.log('[AudioContext] Retrying background-failed advance for:', pendingSong.name);
+            loadAndPlayTrack(pendingSong, true);
+          } else {
+            console.log('[AudioContext] Retrying background-failed nextSong on foreground');
+            nextSongRef.current?.();
+          }
+        }
+
         if (playerRef.current) {
           try {
             const pos = playerRef.current.currentTime || 0;
@@ -804,11 +838,72 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (status.mediaAction === 'next') { nextSongRef.current?.(); return; }
       if (status.mediaAction === 'prev') { prevSongRef.current?.(); return; }
 
+      // Recover from native ExoPlayer stream errors (e.g. googlevideo.com drop/403 on lockscreen)
+      if (
+        status.error &&
+        currentSongRef.current &&
+        !isRecoveringErrorRef.current &&
+        !hasTriggeredTransitionRef.current
+      ) {
+        const failedSong = currentSongRef.current;
+        const failedUrl = activeStreamUrlRef.current;
+        console.warn(`[AudioContext] Playback error for "${failedSong.name}":`, status.error);
+
+        if (errorRecoveryTrackIdRef.current !== failedSong.id) {
+          errorRecoveryTrackIdRef.current = failedSong.id;
+          isRecoveringErrorRef.current = true;
+          const targetQuality = authContext?.profile?.streaming_quality || 'very_high';
+
+          resolveFallbackStreamUrl(failedSong, targetQuality, failedUrl)
+            .then((fallbackUrl) => {
+              if (
+                fallbackUrl &&
+                currentSongRef.current?.id === failedSong.id &&
+                playerRef.current &&
+                !hasTriggeredTransitionRef.current
+              ) {
+                activeStreamUrlRef.current = fallbackUrl;
+                playerRef.current.replace(buildAudioSource(fallbackUrl));
+                rampVolumeIn(playerRef.current);
+                playerRef.current.play();
+                updateIsPlaying(true);
+                updateIsLoading(false);
+                syncLockScreenControls(playerRef.current, failedSong);
+                return;
+              }
+              if (appStateRef.current !== 'active') {
+                const candidate = getUpcomingTrackCandidate();
+                if (candidate) {
+                  pendingNextTrackRef.current = candidate;
+                  bgAdvanceFailedRef.current = true;
+                }
+              }
+              if (consecutiveErrorSkipsRef.current < 3) {
+                consecutiveErrorSkipsRef.current += 1;
+                nextSongRef.current?.();
+              } else {
+                updateIsLoading(false);
+                updateIsPlaying(false);
+              }
+            })
+            .catch(() => {
+              updateIsLoading(false);
+            })
+            .finally(() => {
+              isRecoveringErrorRef.current = false;
+            });
+          return;
+        }
+      }
+
       updateIsPlaying(status.playing);
       updateIsLoading(status.isBuffering);
       _latestIsPlaying = status.playing;
 
       const currentPos = status.currentTime || 0;
+      if (status.playing && currentPos >= 1) {
+        consecutiveErrorSkipsRef.current = 0;
+      }
       lastReportedPositionRef.current = currentPos;
       positionRef.current = currentPos;
 
@@ -874,6 +969,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const isInBg = appStateRef.current !== 'active';
       if (
         crossfadeSec > 0 &&
+        !isInBg &&
         status.playing &&
         songDuration > crossfadeSec + 2 &&
         timeLeft <= crossfadeSec &&
@@ -882,13 +978,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         preloadedPlayerRef.current &&
         preloadedSongRef.current
       ) {
-        if (isInBg) {
-          // Background/lockscreen: skip crossfade (Android throttles setInterval),
-          // do instant gapless-style transition instead
-          performGaplessTransition();
-        } else {
-          performCrossfadeTransition();
-        }
+        performCrossfadeTransition();
         return;
       }
 
@@ -896,7 +986,12 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (status.didJustFinish && !status.loop && !hasTriggeredTransitionRef.current) {
         hasTriggeredTransitionRef.current = true;
         SafeStorage.removeItem(STORAGE_KEY_LAST_PLAYBACK).catch(() => {});
-        if (
+        // While locked/backgrounded, avoid swapping to a new AudioPlayer instance (which unbinds
+        // & rebinds AudioControlsService); instead reuse playerRef.current via replace() in handleTrackEnd.
+        if (isInBg) {
+          cleanupPreloadedPlayer();
+          handleTrackEnd();
+        } else if (
           gaplessEnabledRef.current &&
           preloadedPlayerRef.current &&
           preloadedSongRef.current &&
@@ -919,11 +1014,13 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       ) {
         hasTriggeredTransitionRef.current = true;
         SafeStorage.removeItem(STORAGE_KEY_LAST_PLAYBACK).catch(() => {});
-        if (preloadedPlayerRef.current && preloadedSongRef.current) {
-          if (crossfadeSec > 0 && !isInBg) {
+        if (isInBg) {
+          cleanupPreloadedPlayer();
+          handleTrackEnd();
+        } else if (preloadedPlayerRef.current && preloadedSongRef.current) {
+          if (crossfadeSec > 0) {
             performCrossfadeTransition();
-          } else if (gaplessEnabledRef.current || isInBg) {
-            // In background: always use instant gapless (no setInterval)
+          } else if (gaplessEnabledRef.current) {
             performGaplessTransition();
           } else {
             handleTrackEnd();
@@ -981,13 +1078,20 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const targetQuality = authContext?.profile?.streaming_quality || 'very_high';
       const url = await resolveStreamUrl(candidate, targetQuality);
 
+      // While backgrounded/locked, pre-warm streamCache only and reuse the active
+      // foreground AudioPlayer via replace() rather than spawning a second native player.
+      if (appStateRef.current !== 'active') {
+        preloadingInProgressRef.current = false;
+        return;
+      }
+
       // Abort if state changed while we were resolving
       if (preloadedPlayerRef.current || isTransitioningRef.current) {
         preloadingInProgressRef.current = false;
         return;
       }
 
-      const incomingPlayer = createAudioPlayer(url, {
+      const incomingPlayer = createAudioPlayer(buildAudioSource(url), {
         updateInterval: 500,
         keepAudioSessionActive: true,
       });
@@ -995,6 +1099,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       preloadedPlayerRef.current = incomingPlayer;
       preloadedSongRef.current = candidate;
+      preloadedUrlRef.current = url;
       preloadingInProgressRef.current = false;
     } catch {
       preloadingInProgressRef.current = false;
@@ -1028,6 +1133,9 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // Update song state
     setCurrentSong(incomingSong);
     currentSongRef.current = incomingSong;
+    activeStreamUrlRef.current = preloadedUrlRef.current || '';
+    errorRecoveryTrackIdRef.current = null;
+    isRecoveringErrorRef.current = false;
     positionRef.current = 0;
     durationRef.current = incomingSong.duration || 0;
     recordedHistoryTrackIdRef.current = null;
@@ -1050,6 +1158,8 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // Reset all transition state
     preloadedPlayerRef.current = null;
     preloadedSongRef.current = null;
+    preloadedUrlRef.current = '';
+    preloadedUrlRef.current = '';
     preloadingInProgressRef.current = false;
     isTransitioningRef.current = false;
     hasPreloadedNextTrackRef.current = false;
@@ -1178,9 +1288,11 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     hasPreloadedNextTrackRef.current = false;
     hasTriggeredTransitionRef.current = false;
 
-    // Clear background advance failure flag — a new track is being loaded
+    // Clear background advance failure & error recovery state — a new track is being loaded
     bgAdvanceFailedRef.current = false;
     pendingNextTrackRef.current = null;
+    errorRecoveryTrackIdRef.current = null;
+    isRecoveringErrorRef.current = false;
 
     // Record previously playing track into history before switching if it had playback
     const outgoingSong = currentSongRef.current;
@@ -1226,9 +1338,12 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       // INSTANT PROMOTION: If the requested song is already pre-buffered, skip network (0ms)
       if (preloadedPlayerRef.current && preloadedSongRef.current?.id === song.id) {
         const promotedPlayer = preloadedPlayerRef.current;
+        const promotedUrl = preloadedUrlRef.current || '';
         preloadedPlayerRef.current = null;
         preloadedSongRef.current = null;
+        preloadedUrlRef.current = '';
         preloadingInProgressRef.current = false;
+        activeStreamUrlRef.current = promotedUrl;
 
         // Remove old player
         if (statusSubscriptionRef.current) {
@@ -1270,14 +1385,29 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       const targetQuality = authContext?.profile?.streaming_quality || 'very_high';
+      const isInBackground = appStateRef.current !== 'active';
+      const streamTimeout = isInBackground ? 10000 : 25000;
 
       let playableUrl: string;
       try {
-        playableUrl = await resolveStreamUrl(song, targetQuality);
+        playableUrl = await Promise.race([
+          resolveStreamUrl(song, targetQuality),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Stream resolution timed out')), streamTimeout)
+          ),
+        ]);
       } catch (streamErr) {
-        console.warn('[AudioContext] Stream resolution failed:', streamErr);
+        console.warn('[AudioContext] Stream resolution failed/timed out:', streamErr);
         updateIsLoading(false);
-        nextSongRef.current?.();
+        if (isInBackground) {
+          pendingNextTrackRef.current = song;
+          bgAdvanceFailedRef.current = true;
+          return;
+        }
+        if (consecutiveErrorSkipsRef.current < 3) {
+          consecutiveErrorSkipsRef.current += 1;
+          nextSongRef.current?.();
+        }
         return;
       }
 
@@ -1286,11 +1416,13 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
 
+      activeStreamUrlRef.current = playableUrl;
+
       // 2. Fast Path: If an AudioPlayer already exists, reuse it via player.replace()
       if (playerRef.current) {
         try {
           lastReportedPositionRef.current = initialPositionSeconds;
-          playerRef.current.replace({ uri: playableUrl });
+          playerRef.current.replace(buildAudioSource(playableUrl));
           _activeAudioPlayer = playerRef.current;
           rampVolumeIn(playerRef.current);
 
@@ -1333,7 +1465,7 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
 
-      const player = createAudioPlayer(playableUrl, {
+      const player = createAudioPlayer(buildAudioSource(playableUrl), {
         updateInterval: 500,
         keepAudioSessionActive: true,
       });
@@ -1366,7 +1498,15 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       console.warn('Failed to load track with expo-audio:', err);
       updateIsLoading(false);
       updateIsPlaying(false);
-      nextSongRef.current?.();
+      if (appStateRef.current !== 'active') {
+        pendingNextTrackRef.current = song;
+        bgAdvanceFailedRef.current = true;
+        return;
+      }
+      if (consecutiveErrorSkipsRef.current < 3) {
+        consecutiveErrorSkipsRef.current += 1;
+        nextSongRef.current?.();
+      }
     }
   };
 
@@ -1383,6 +1523,68 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     return () => clearTimeout(timer);
   }, [currentSong?.id]);
+
+  const filterFreshGorseRecs = (candidates: Song[], baseSongs: Song[]): Song[] => {
+    const baseIds = new Set(baseSongs.map((s) => s.id));
+    const baseNames = new Set(
+      baseSongs.map((s) => s.name?.trim().toLowerCase()).filter(Boolean)
+    );
+    return candidates.filter((s) => {
+      if (!s?.id || baseIds.has(s.id)) return false;
+      const normName = s.name?.trim().toLowerCase();
+      if (normName && baseNames.has(normName)) return false;
+      return true;
+    });
+  };
+
+  const populateQueueWithGorseOrFallback = async ({
+    seedSong,
+    baseQueue,
+    baseIndex,
+    actionLabel,
+    historyForFallback,
+  }: {
+    seedSong: Song;
+    baseQueue: Song[];
+    baseIndex: number;
+    actionLabel: 'seeded' | 'refreshed';
+    historyForFallback?: Song[];
+  }) => {
+    const targetUserId = userIdRef.current || 'guest';
+    const gorseRecs = await Promise.race([
+      getGorseRecommendedSongs(targetUserId, 20, { bypassCache: true }),
+      new Promise<Song[]>((resolve) => setTimeout(() => resolve([]), 3500)),
+    ]);
+
+    if (currentSongRef.current?.id !== seedSong.id) {
+      return;
+    }
+
+    const filtered = filterFreshGorseRecs(gorseRecs || [], baseQueue);
+    if (filtered.length > 0) {
+      const nextQueue = [...baseQueue, ...filtered];
+      setQueue(nextQueue);
+      queueRef.current = nextQueue;
+      setRecommendationSource('gorse');
+      console.log(`[RecSys] 🤖 Queue ${actionLabel} by Gorse ML (${filtered.length} songs)`);
+      return;
+    }
+
+    const fallbackQueue = await ClientRecommendationEngine.getNextRecommendations(
+      seedSong,
+      baseQueue,
+      baseIndex,
+      historyForFallback
+    );
+    if (currentSongRef.current?.id === seedSong.id && fallbackQueue && fallbackQueue.length > baseQueue.length) {
+      setQueue(fallbackQueue);
+      queueRef.current = fallbackQueue;
+      setRecommendationSource('fallback');
+      console.log(
+        `[RecSys] ⚡ Queue ${actionLabel} by Smart Fallback Engine (${fallbackQueue.length - baseQueue.length} songs)`
+      );
+    }
+  };
 
   const playSong = async (song: Song, newQueue?: Song[], autoOpenFullPlayer: boolean = true) => {
     // 0. Duration-aware signal for outgoing track
@@ -1433,32 +1635,14 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setQueue(baseQueue);
       queueRef.current = baseQueue;
 
-      // ── Priority 1: Gorse ML RecSys (Similar Songs / Song Radio) ──
-      getGorseSimilarSongs(song.id, 10)
-        .then((gorseList) => {
-          if (currentSongRef.current?.id === song.id && gorseList && gorseList.length > 0) {
-            const queueIds = new Set(baseQueue.map((s) => s.id));
-            const newRecs = gorseList.filter((s) => !queueIds.has(s.id));
-            if (newRecs.length > 0) {
-              const extended = [...baseQueue, ...newRecs];
-              setQueue(extended);
-              queueRef.current = extended;
-              setRecommendationSource('gorse');
-              console.log(`[RecSys] 🤖 Seeded by Gorse ML RecSys (${newRecs.length} songs)`);
-              return;
-            }
-          }
-          // Fallback to client engine if Gorse has 0 neighbors yet
-          return ClientRecommendationEngine.getNextRecommendations(song, baseQueue, 0, history).then((extended) => {
-            if (currentSongRef.current?.id === song.id && extended.length > 1) {
-              setQueue(extended);
-              queueRef.current = extended;
-              setRecommendationSource('fallback');
-              console.log(`[RecSys] ⚡ Seeded by Smart Fallback Engine (${extended.length - 1} songs, diversity capped)`);
-            }
-          });
-        })
-        .catch(() => { });
+      // ── Priority 1: Personalized Gorse ML RecSys (with Smart Fallback if cold-start) ──
+      populateQueueWithGorseOrFallback({
+        seedSong: song,
+        baseQueue,
+        baseIndex: 0,
+        actionLabel: 'seeded',
+        historyForFallback: history,
+      }).catch(() => { });
     }
 
     await loadAndPlayTrack(song, true);
@@ -1573,58 +1757,68 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     // 3. PRIORITY 3: Adaptive Autoplay (only if autoplayEnabled is ON)
+    // When nextTrack is already known in activeQueue, never block playback waiting on remote recs.
+    const extendQueueAsync = async () => {
+      try {
+        let gorseAdded = false;
+        const gorseSongs = await Promise.race([
+          getGorseRecommendedSongs(userIdRef.current || 'guest', 20),
+          new Promise<Song[]>((resolve) => setTimeout(() => resolve([]), 3000)),
+        ]);
+        if (gorseSongs && gorseSongs.length > 0) {
+          const latestQueue = queueRef.current;
+          const filteredGorse = filterFreshGorseRecs(gorseSongs, latestQueue);
+          if (filteredGorse.length > 0) {
+            const updatedQueue = [...latestQueue, ...filteredGorse];
+            setQueue(updatedQueue);
+            queueRef.current = updatedQueue;
+            gorseAdded = true;
+            setRecommendationSource('gorse');
+            console.log(`[RecSys] 🤖 Queue auto-extended by Gorse ML (${filteredGorse.length} songs)`);
+            if (!nextTrack) {
+              const newIdx = updatedQueue.findIndex((s) => s.id === currentActiveSong?.id);
+              if (newIdx !== -1 && newIdx < updatedQueue.length - 1) {
+                nextTrack = updatedQueue[newIdx + 1];
+              }
+            }
+          }
+        }
+
+        if (!gorseAdded && currentActiveSong) {
+          const latestQueue = queueRef.current;
+          const idx = latestQueue.findIndex((s) => s.id === currentActiveSong.id);
+          const extended = await ClientRecommendationEngine.getNextRecommendations(
+            nextTrack || currentActiveSong,
+            latestQueue,
+            idx !== -1 ? idx : latestQueue.length - 1,
+            historyRef.current
+          );
+          if (extended.length > latestQueue.length) {
+            setQueue(extended);
+            queueRef.current = extended;
+            setRecommendationSource('fallback');
+            console.log(`[RecSys] ⚡ Queue auto-extended by Smart Fallback (${extended.length - latestQueue.length} songs)`);
+            if (!nextTrack) {
+              const newIdx = extended.findIndex((s) => s.id === currentActiveSong.id);
+              if (newIdx !== -1 && newIdx < extended.length - 1) {
+                nextTrack = extended[newIdx + 1];
+              }
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('Auto-recommendation generation error:', err);
+      }
+    };
+
     if (autoplayEnabledRef.current && currentActiveSong && currentRepeat !== 'all') {
       const currentIndex = activeQueue.findIndex((s) => s.id === currentActiveSong?.id);
       const tracksAhead = currentIndex !== -1 ? activeQueue.length - 1 - currentIndex : 0;
 
-      if (!nextTrack || tracksAhead < 4) {
-        try {
-          // ── Priority 1: Gorse ML RecSys Engine ──
-          let gorseAdded = false;
-          const gorseSongs = await getGorseRecommendedSongs(userIdRef.current || 'guest', 10);
-          if (gorseSongs && gorseSongs.length > 0) {
-            const queueIds = new Set(activeQueue.map((s) => s.id));
-            const filteredGorse = gorseSongs.filter((s) => !queueIds.has(s.id));
-            if (filteredGorse.length > 0) {
-              const updatedQueue = [...activeQueue, ...filteredGorse];
-              setQueue(updatedQueue);
-              queueRef.current = updatedQueue;
-              gorseAdded = true;
-              setRecommendationSource('gorse');
-              console.log(`[RecSys] 🤖 Queue auto-extended by Gorse ML (${filteredGorse.length} songs)`);
-              if (!nextTrack) {
-                const newIdx = updatedQueue.findIndex((s) => s.id === currentActiveSong?.id);
-                if (newIdx !== -1 && newIdx < updatedQueue.length - 1) {
-                  nextTrack = updatedQueue[newIdx + 1];
-                }
-              }
-            }
-          }
-
-          // Fallback if Gorse is warming up with 0 items yet
-          if (!gorseAdded) {
-            const extended = await ClientRecommendationEngine.getNextRecommendations(
-              nextTrack || currentActiveSong,
-              activeQueue,
-              currentIndex !== -1 ? currentIndex : activeQueue.length - 1,
-              history
-            );
-            if (extended.length > activeQueue.length) {
-              setQueue(extended);
-              queueRef.current = extended;
-              setRecommendationSource('fallback');
-              console.log(`[RecSys] ⚡ Queue auto-extended by Smart Fallback (${extended.length - activeQueue.length} songs)`);
-              if (!nextTrack) {
-                const newIdx = extended.findIndex((s) => s.id === currentActiveSong?.id);
-                if (newIdx !== -1 && newIdx < extended.length - 1) {
-                  nextTrack = extended[newIdx + 1];
-                }
-              }
-            }
-          }
-        } catch (err) {
-          console.warn('Auto-recommendation generation error:', err);
-        }
+      if (!nextTrack) {
+        await extendQueueAsync();
+      } else if (tracksAhead < 4 && appStateRef.current === 'active') {
+        void extendQueueAsync();
       }
     }
 
@@ -1859,34 +2053,12 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const currentIdx = activeQueue.findIndex((s) => s.id === currentActiveSong.id);
     const validIdx = currentIdx !== -1 ? currentIdx : 0;
     try {
-      // 1. First priority: Fresh Gorse ML Recommendations
-      const gorseRecs = await getGorseRecommendedSongs(userIdRef.current || 'guest', 20);
-      if (gorseRecs && gorseRecs.length > 0) {
-        const base = activeQueue.slice(0, validIdx + 1);
-        const baseIds = new Set(base.map((s) => s.id));
-        const filtered = gorseRecs.filter((s) => !baseIds.has(s.id));
-        if (filtered.length > 0) {
-          const newQueue = [...base, ...filtered];
-          setQueue(newQueue);
-          queueRef.current = newQueue;
-          setRecommendationSource('gorse');
-          console.log(`[RecSys] 🤖 Queue refreshed by Gorse ML (${filtered.length} songs)`);
-          return;
-        }
-      }
-
-      // 2. Fallback to client engine if Gorse has 0 items yet
-      const refreshed = await ClientRecommendationEngine.getNextRecommendations(
-        currentActiveSong,
-        activeQueue.slice(0, validIdx + 1),
-        validIdx
-      );
-      if (refreshed && refreshed.length > 0) {
-        setQueue(refreshed);
-        queueRef.current = refreshed;
-        setRecommendationSource('fallback');
-        console.log(`[RecSys] ⚡ Queue refreshed by Smart Fallback Engine (${refreshed.length - validIdx - 1} songs)`);
-      }
+      await populateQueueWithGorseOrFallback({
+        seedSong: currentActiveSong,
+        baseQueue: activeQueue.slice(0, validIdx + 1),
+        baseIndex: validIdx,
+        actionLabel: 'refreshed',
+      });
     } catch (err) {
       console.warn('Failed to refresh recommendation queue:', err);
     }

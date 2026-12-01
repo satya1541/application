@@ -4,10 +4,11 @@
  */
 export const APP_CONFIG = {
   name: 'Shorty',
-  baseVersion: '5.0',
-  otaVersion: '5.2.43',
-  releaseTag: 'v5.2.43',
-  releaseName: 'Shorty v5.2.43: Fix charts re-render infinite loop & artwork blinking with smart fetch debounce',
-  releaseDate: '2026-11-24',
+  baseVersion: '10.0',
+  otaVersion: '10.0.3',
+  releaseTag: 'v10.0.3',
+  releaseName:
+    'Shorty 10.0.3 (Preview): Hotfix crash when opening Profile & Settings modal',
+  releaseDate: '2026-12-01',
   channel: 'preview',
 };

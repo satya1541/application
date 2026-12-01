@@ -31,6 +31,8 @@ import {
   fetchChartDetail,
 } from '@/services/chartsApi';
 import { Song } from '@/types/music';
+import { ChartPlatformLogo } from './ChartPlatformLogo';
+import { prewarmChartSongs } from '@/services/audioStreamResolver';
 
 interface ChartDetailModalProps {
   visible: boolean;
@@ -94,6 +96,13 @@ export const ChartDetailModal: React.FC<ChartDetailModalProps> = ({
     return chartData.tracks.map((t) => chartTrackToSong(t, metadata?.title));
   }, [chartData, metadata?.title]);
 
+  // Pre-warm top chart tracks so stream URLs are cached before locking the phone
+  useEffect(() => {
+    if (visible && songs.length > 0) {
+      prewarmChartSongs(songs, 10).catch(() => {});
+    }
+  }, [visible, songs]);
+
   // Filter songs if user is searching inside the chart
   const filteredSongs: Song[] = useMemo(() => {
     if (!searchQuery.trim()) return songs;
@@ -150,15 +159,8 @@ export const ChartDetailModal: React.FC<ChartDetailModalProps> = ({
           style={styles.specularRim}
           pointerEvents="none"
         />
-        <View
-          style={[
-            styles.floatingBadge,
-            { backgroundColor: metadata.accentColor || '#FC3C44' },
-          ]}
-        >
-          <Text style={styles.floatingBadgeText}>
-            {metadata.badge.toUpperCase()}
-          </Text>
+        <View style={styles.floatingLogoBadge}>
+          <ChartPlatformLogo platform={metadata.platform} size={32} />
         </View>
       </View>
 
@@ -410,6 +412,11 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     height: 60,
+  },
+  floatingLogoBadge: {
+    position: 'absolute',
+    top: 10,
+    left: 10,
   },
   floatingBadge: {
     position: 'absolute',

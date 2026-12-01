@@ -18,6 +18,7 @@ export interface Song {
   duration: number; // in seconds
   cover: string; // high-res cover art url
   streamUrl: string; // direct audio url
+  fallbackStreamUrl?: string; // secondary stream URL fallback (e.g. YouTube watch URL)
   quality: 'Lossless' | '320kbps' | '160kbps' | '128kbps' | 'Opus';
   source?: AudioSourcePlatform;
   language?: string;

@@ -1,28 +1,45 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import {
   View,
   Text,
   TouchableOpacity,
   StyleSheet,
-  Image,
-  Dimensions,
   ActivityIndicator,
   StatusBar,
+  Platform,
+  AppState,
+  AppStateStatus,
 } from 'react-native';
+import { useVideoPlayer, VideoView } from 'expo-video';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '@/contexts/AuthContext';
-
-const LOGIN_BG = require('@/assets/images/login-bg.jpg');
-
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+import LOGIN_BG_VIDEO from '@/../assets/videos/login-bg.mp4';
 
 export const WelcomeAuthScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const { signInWithGoogle } = useAuth();
   const [googleLoading, setGoogleLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const videoPlayer = useVideoPlayer(LOGIN_BG_VIDEO, (player) => {
+    player.loop = true;
+    player.muted = true;
+    player.audioMixingMode = 'mixWithOthers';
+    player.play();
+  });
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
+      if (nextState === 'active') {
+        try {
+          videoPlayer.play();
+        } catch {}
+      }
+    });
+    return () => subscription.remove();
+  }, [videoPlayer]);
 
   const handleGoogleSignIn = useCallback(async () => {
     setErrorMessage(null);
@@ -43,20 +60,26 @@ export const WelcomeAuthScreen: React.FC = () => {
     <View style={styles.container}>
       <StatusBar barStyle="light-content" translucent backgroundColor="transparent" />
 
-      {/* Fullscreen Artwork Background */}
-      <Image
-        source={LOGIN_BG}
-        style={styles.backgroundImage}
-        resizeMode="cover"
-      />
+      {/* Fullscreen Looping Video Background */}
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        <VideoView
+          player={videoPlayer}
+          style={StyleSheet.absoluteFill}
+          contentFit="cover"
+          nativeControls={false}
+          surfaceType={Platform.OS === 'android' ? 'textureView' : undefined}
+          allowsPictureInPicture={false}
+        />
+      </View>
 
       {/* Atmospheric Vignette & Gradient for Text Readability */}
       <LinearGradient
+        pointerEvents="none"
         colors={[
-          'rgba(10, 10, 10, 0.1)',
+          'rgba(10, 10, 10, 0.12)',
           'transparent',
-          'rgba(10, 10, 10, 0.5)',
-          'rgba(10, 10, 10, 0.85)',
+          'rgba(10, 10, 10, 0.52)',
+          'rgba(10, 10, 10, 0.88)',
           '#0A0A0A',
         ]}
         locations={[0, 0.22, 0.48, 0.72, 0.95]}
@@ -115,11 +138,6 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#0A0A0A',
-  },
-  backgroundImage: {
-    ...StyleSheet.absoluteFill,
-    width: SCREEN_WIDTH,
-    height: SCREEN_HEIGHT,
   },
   contentContainer: {
     flex: 1,

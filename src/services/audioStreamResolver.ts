@@ -1,11 +1,12 @@
 import { Song } from '@/types/music';
-import { searchSaavnSongs, getQualityStreamUrl } from './saavnStream';
+import { searchSaavnSongs, getQualityStreamUrl, getSaavnSongsByIds } from './saavnStream';
 import { resolveDirectYouTubeStream } from './youtubeStreamResolver';
 import { StreamingQuality } from './supabase';
 
 const streamCache = new Map<string, string>();
 const inFlightStreamPromises = new Map<string, Promise<string>>();
 const MAX_STREAM_CACHE_ENTRIES = 100;
+const FALLBACK_CDN_URL = 'https://aac.saavncdn.com/978/2b26090e5015b6d510c4c4be672e8ca9_320.mp4';
 
 function setLruStreamCache(key: string, url: string): void {
   if (streamCache.size >= MAX_STREAM_CACHE_ENTRIES) {
@@ -15,6 +16,17 @@ function setLruStreamCache(key: string, url: string): void {
     }
   }
   streamCache.set(key, url);
+}
+
+function getCacheKey(song: Song, targetQuality: StreamingQuality): string {
+  return `${song.id || `${song.name}__${song.artist}`}__${targetQuality}`;
+}
+
+function finalizeStreamUrl(url: string, targetQuality: StreamingQuality): string {
+  if (url && (url.includes('saavncdn') || url.includes('saavn'))) {
+    return getQualityStreamUrl(url, targetQuality).url;
+  }
+  return url;
 }
 
 /**
@@ -43,33 +55,38 @@ export function isDirectAudioUrl(url: string): boolean {
   );
 }
 
+function extractVideoIdFromUrl(url?: string): string | null {
+  if (!url || typeof url !== 'string') return null;
+  const pipedMatch = url.match(/\/streams\/([a-zA-Z0-9_-]{11})/);
+  if (pipedMatch) return pipedMatch[1];
+
+  const shortMatch = url.match(/youtu\.be\/([a-zA-Z0-9_-]{11})/);
+  if (shortMatch) return shortMatch[1];
+
+  const watchMatch = url.match(/[?&]v=([a-zA-Z0-9_-]{11})/);
+  if (watchMatch) return watchMatch[1];
+
+  return null;
+}
+
 /**
  * Helper to extract 11-char YouTube Video ID from song metadata.
  */
 export function extractYouTubeVideoId(song: Song): string | null {
   if (!song) return null;
 
-  // 1. Check song.id (e.g. "yt_AD48zqsEDnI" or "AD48zqsEDnI")
+  // 1. Check song.id (skip JioSaavn IDs unless explicitly prefixed with yt_)
   if (song.id && typeof song.id === 'string') {
-    const cleanId = song.id.replace(/^yt_/, '').trim();
-    if (/^[a-zA-Z0-9_-]{11}$/.test(cleanId)) {
-      return cleanId;
+    if (song.id.startsWith('yt_') || song.source !== 'jiosaavn') {
+      const cleanId = song.id.replace(/^yt_/, '').trim();
+      if (/^[a-zA-Z0-9_-]{11}$/.test(cleanId)) {
+        return cleanId;
+      }
     }
   }
 
-  // 2. Check streamUrl patterns
-  if (song.streamUrl && typeof song.streamUrl === 'string') {
-    const pipedMatch = song.streamUrl.match(/\/streams\/([a-zA-Z0-9_-]{11})/);
-    if (pipedMatch) return pipedMatch[1];
-
-    const shortMatch = song.streamUrl.match(/youtu\.be\/([a-zA-Z0-9_-]{11})/);
-    if (shortMatch) return shortMatch[1];
-
-    const watchMatch = song.streamUrl.match(/[?&]v=([a-zA-Z0-9_-]{11})/);
-    if (watchMatch) return watchMatch[1];
-  }
-
-  return null;
+  // 2. Check primary and fallback streamUrl patterns
+  return extractVideoIdFromUrl(song.streamUrl) || extractVideoIdFromUrl(song.fallbackStreamUrl);
 }
 
 /**
@@ -118,6 +135,49 @@ function cleanQueryForSaavn(name: string, artist?: string): { primaryQuery: stri
 }
 
 /**
+ * Resolves a direct Akamai/Saavn CDN URL for a song via exact JioSaavn ID lookup first,
+ * then clean title/artist search.
+ */
+async function resolveSaavnStreamForSong(
+  song: Song,
+  targetQuality: StreamingQuality
+): Promise<string | null> {
+  if (
+    song.source === 'jiosaavn' &&
+    song.id &&
+    !song.id.startsWith('yt_') &&
+    !song.id.startsWith('chart_') &&
+    !song.id.startsWith('real-')
+  ) {
+    const byId = await getSaavnSongsByIds([song.id], 2500);
+    const exactMatch = byId[song.id];
+    if (exactMatch?.streamUrl && isDirectAudioUrl(exactMatch.streamUrl)) {
+      return finalizeStreamUrl(exactMatch.streamUrl, targetQuality);
+    }
+  }
+
+  const { primaryQuery, fallbackQuery } = cleanQueryForSaavn(song.name, song.artist);
+
+  let results = await Promise.race([
+    searchSaavnSongs(primaryQuery, 1, 5),
+    new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 2200)),
+  ]);
+
+  if ((!results || results.length === 0) && fallbackQuery && fallbackQuery !== primaryQuery) {
+    results = await Promise.race([
+      searchSaavnSongs(fallbackQuery, 1, 3),
+      new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 1600)),
+    ]);
+  }
+
+  if (results && results.length > 0 && results[0].streamUrl && isDirectAudioUrl(results[0].streamUrl)) {
+    return finalizeStreamUrl(results[0].streamUrl, targetQuality);
+  }
+
+  return null;
+}
+
+/**
  * High-speed direct stream resolver with in-memory caching and 0-latency prefetching.
  */
 export async function resolveStreamUrl(
@@ -126,15 +186,7 @@ export async function resolveStreamUrl(
 ): Promise<string> {
   if (!song) return '';
 
-  const cacheKey = `${song.id || `${song.name}__${song.artist}`}__${targetQuality}`;
-
-  // Helper to adjust quality before returning
-  const finalizeUrl = (url: string): string => {
-    if (url && (url.includes('saavncdn') || url.includes('saavn'))) {
-      return getQualityStreamUrl(url, targetQuality).url;
-    }
-    return url;
-  };
+  const cacheKey = getCacheKey(song, targetQuality);
 
   // 1. Instant Cache hit (0ms)
   if (streamCache.has(cacheKey)) {
@@ -143,8 +195,8 @@ export async function resolveStreamUrl(
 
   // 2. Direct Akamai/Saavn CDN / GoogleVideo CDN (0ms)
   if (isDirectAudioUrl(song.streamUrl)) {
-    const finalUrl = finalizeUrl(song.streamUrl);
-    streamCache.set(cacheKey, finalUrl);
+    const finalUrl = finalizeStreamUrl(song.streamUrl, targetQuality);
+    setLruStreamCache(cacheKey, finalUrl);
     return finalUrl;
   }
 
@@ -156,9 +208,18 @@ export async function resolveStreamUrl(
   const resolvePromise = (async () => {
     try {
       const ytVideoId = extractYouTubeVideoId(song);
-      const isYtTrack = song.source === 'youtube' || song.quality === 'Opus' || !!ytVideoId;
+      const isPreferSaavn = song.source === 'jiosaavn';
 
-      // 4. Primary for YouTube tracks: Resolve authentic GoogleVideo audio stream directly
+      // 4A. JioSaavn-preferred tracks (Charts, Search, Home): resolve direct Saavn CDN FIRST
+      if (isPreferSaavn) {
+        const saavnUrl = await resolveSaavnStreamForSong(song, targetQuality);
+        if (saavnUrl) {
+          setLruStreamCache(cacheKey, saavnUrl);
+          return saavnUrl;
+        }
+      }
+
+      // 4B. YouTube tracks (or JioSaavn track falling back to matched YouTube videoId)
       if (ytVideoId) {
         try {
           const directYtUrl = await resolveDirectYouTubeStream(ytVideoId);
@@ -171,50 +232,28 @@ export async function resolveStreamUrl(
         }
       }
 
-      // If this is an explicit YouTube track that already has a direct audio stream URL, use it
-      if (isYtTrack && ytVideoId) {
-        if (song.streamUrl && isDirectAudioUrl(song.streamUrl)) {
-          return song.streamUrl;
+      // 5. Fallback JioSaavn Track Resolution for YouTube tracks when direct YouTube fails
+      if (!isPreferSaavn) {
+        const saavnUrl = await resolveSaavnStreamForSong(song, targetQuality);
+        if (saavnUrl) {
+          setLruStreamCache(cacheKey, saavnUrl);
+          return saavnUrl;
         }
-      }
-
-      // 5. JioSaavn Track Resolution (Clean title + artist search)
-      const { primaryQuery, fallbackQuery } = cleanQueryForSaavn(song.name, song.artist);
-
-      // Fast query 1 (Primary: Clean title + main artist)
-      let results = await Promise.race([
-        searchSaavnSongs(primaryQuery, 1, 5),
-        new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 2000)),
-      ]);
-
-      // Fast query 2 (Fallback: Clean title only)
-      if ((!results || results.length === 0) && fallbackQuery && fallbackQuery !== primaryQuery) {
-        results = await Promise.race([
-          searchSaavnSongs(fallbackQuery, 1, 3),
-          new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 1500)),
-        ]);
-      }
-
-      if (results && results.length > 0 && results[0].streamUrl && isDirectAudioUrl(results[0].streamUrl)) {
-        const resolvedDirectUrl = finalizeUrl(results[0].streamUrl);
-        setLruStreamCache(cacheKey, resolvedDirectUrl);
-        return resolvedDirectUrl;
       }
 
       // Fallback to original stream if valid direct media
       if (isDirectAudioUrl(song.streamUrl)) {
-        const finalOriginal = finalizeUrl(song.streamUrl);
+        const finalOriginal = finalizeStreamUrl(song.streamUrl, targetQuality);
         setLruStreamCache(cacheKey, finalOriginal);
         return finalOriginal;
       }
 
       // Safe emergency fallback: return verified CDN stream
-      const verifiedCdnUrl = finalizeUrl('https://aac.saavncdn.com/978/2b26090e5015b6d510c4c4be672e8ca9_320.mp4');
-      return verifiedCdnUrl;
+      return finalizeStreamUrl(FALLBACK_CDN_URL, targetQuality);
     } catch {
       return isDirectAudioUrl(song.streamUrl)
-        ? finalizeUrl(song.streamUrl)
-        : finalizeUrl('https://aac.saavncdn.com/978/2b26090e5015b6d510c4c4be672e8ca9_320.mp4');
+        ? finalizeStreamUrl(song.streamUrl, targetQuality)
+        : finalizeStreamUrl(FALLBACK_CDN_URL, targetQuality);
     } finally {
       inFlightStreamPromises.delete(cacheKey);
     }
@@ -222,6 +261,96 @@ export async function resolveStreamUrl(
 
   inFlightStreamPromises.set(cacheKey, resolvePromise);
   return resolvePromise;
+}
+
+/**
+ * Resolves an alternate stream URL when the active player reports a playback error
+ * (for example, a googlevideo.com stream dropping or returning 403 while locked).
+ */
+export async function resolveFallbackStreamUrl(
+  song: Song,
+  targetQuality: StreamingQuality = 'very_high',
+  failedUrl?: string
+): Promise<string | null> {
+  if (!song) return null;
+
+  const cacheKey = getCacheKey(song, targetQuality);
+  streamCache.delete(cacheKey);
+  inFlightStreamPromises.delete(cacheKey);
+
+  const failedOnYouTube = Boolean(failedUrl && failedUrl.includes('googlevideo.com'));
+  const ytVideoId = extractYouTubeVideoId(song);
+
+  try {
+    if (failedOnYouTube || song.source !== 'jiosaavn') {
+      const saavnFallback = await resolveSaavnStreamForSong(song, targetQuality);
+      if (saavnFallback && saavnFallback !== failedUrl) {
+        setLruStreamCache(cacheKey, saavnFallback);
+        return saavnFallback;
+      }
+    }
+
+    if (!failedOnYouTube && ytVideoId) {
+      const ytFallback = await resolveDirectYouTubeStream(ytVideoId);
+      if (ytFallback && isDirectAudioUrl(ytFallback) && ytFallback !== failedUrl) {
+        setLruStreamCache(cacheKey, ytFallback);
+        return ytFallback;
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+/**
+ * Batch-prewarms direct stream URLs for chart tracks so playback & background
+ * lock-screen track transitions hit streamCache in 0ms with no network delay.
+ */
+export async function prewarmChartSongs(
+  songs: Song[],
+  limit: number = 10,
+  targetQuality: StreamingQuality = 'very_high'
+): Promise<void> {
+  if (!songs || songs.length === 0) return;
+
+  const slice = songs.slice(0, limit);
+  const saavnCandidates: Song[] = [];
+  const ytCandidates: Song[] = [];
+
+  for (const song of slice) {
+    const key = getCacheKey(song, targetQuality);
+    if (streamCache.has(key) || isDirectAudioUrl(song.streamUrl)) {
+      if (isDirectAudioUrl(song.streamUrl) && !streamCache.has(key)) {
+        setLruStreamCache(key, finalizeStreamUrl(song.streamUrl, targetQuality));
+      }
+      continue;
+    }
+    if (song.source === 'jiosaavn') {
+      saavnCandidates.push(song);
+    } else {
+      ytCandidates.push(song);
+    }
+  }
+
+  if (saavnCandidates.length > 0) {
+    try {
+      const resolvedById = await getSaavnSongsByIds(saavnCandidates.map((s) => s.id), 4000);
+      for (const song of saavnCandidates) {
+        const match = resolvedById[song.id];
+        if (match?.streamUrl && isDirectAudioUrl(match.streamUrl)) {
+          setLruStreamCache(getCacheKey(song, targetQuality), finalizeStreamUrl(match.streamUrl, targetQuality));
+        }
+      }
+    } catch {
+      // Non-fatal prewarm miss
+    }
+  }
+
+  for (const ytSong of ytCandidates.slice(0, 3)) {
+    prefetchStreamUrl(ytSong, targetQuality);
+  }
 }
 
 /**
@@ -233,7 +362,7 @@ export async function resolveStreamUrl(
  */
 export function prefetchStreamUrl(song: Song, targetQuality: StreamingQuality = 'very_high'): void {
   if (!song) return;
-  const cacheKey = `${song.id || `${song.name}__${song.artist}`}__${targetQuality}`;
+  const cacheKey = getCacheKey(song, targetQuality);
 
   if (streamCache.has(cacheKey)) {
     return;

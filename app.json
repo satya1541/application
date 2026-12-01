@@ -2,13 +2,12 @@
   "expo": {
     "name": "Shorty",
     "slug": "satya",
-    "version": "5.0",
+    "version": "10.0",
     "orientation": "default",
     "icon": "./assets/images/icon.png",
     "scheme": "shorty",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/expo.icon",
       "infoPlist": {
         "UIBackgroundModes": [
           "audio"
@@ -25,8 +24,7 @@
         "android.permission.WAKE_LOCK",
         "android.permission.BLUETOOTH_CONNECT",
         "android.permission.ACCESS_NETWORK_STATE",
-        "android.permission.CHANGE_WIFI_MULTICAST_STATE",
-        "android.permission.RECORD_AUDIO"
+        "android.permission.CHANGE_WIFI_MULTICAST_STATE"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#ffffff",
@@ -47,7 +45,8 @@
         {
           "backgroundColor": "#ffffff",
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 160
+          "imageWidth": 200,
+          "resizeMode": "contain"
         }
       ],
       [

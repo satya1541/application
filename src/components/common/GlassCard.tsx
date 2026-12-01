@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, StyleSheet, ViewStyle, StyleProp } from 'react-native';
+import { View, StyleSheet, ViewStyle, StyleProp, Platform } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import { GLASS_THEME } from '@/constants/glassTheme';
@@ -35,11 +35,13 @@ export const GlassCard: React.FC<GlassCardProps> = ({
         style,
       ]}
     >
-      <BlurView
-        intensity={intensity}
-        tint="dark"
-        style={StyleSheet.absoluteFill}
-      />
+      {Platform.OS === 'ios' && (
+        <BlurView
+          intensity={intensity}
+          tint="dark"
+          style={StyleSheet.absoluteFill}
+        />
+      )}
       {showSheen && (
         <LinearGradient
           colors={['rgba(255, 255, 255, 0.10)', 'rgba(255, 255, 255, 0.01)', 'transparent']}
@@ -67,7 +69,6 @@ const styles = StyleSheet.create({
   },
   content: {
     width: '100%',
-    height: '100%',
     position: 'relative',
     zIndex: 1,
   },

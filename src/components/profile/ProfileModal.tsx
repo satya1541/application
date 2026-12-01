@@ -34,6 +34,12 @@ import {
   reloadAppToApplyUpdate,
   type AppUpdateStatus,
 } from '@/services/updateService';
+import {
+  subscribeToApkUpdates,
+  checkForNativeApkUpdate,
+  openApkUpdateModal,
+  type ApkUpdateState,
+} from '@/services/apkUpdateService';
 
 type ActiveTab = 'profile' | 'settings';
 
@@ -196,24 +202,45 @@ export const ProfileModal: React.FC = () => {
     }
   }, [isProfileModalVisible, activeTab, loadCacheStats]);
 
-  // OTA Updates State & Subscription
+  // OTA & Native APK Updates State & Subscription
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
+  const [apkUpdateState, setApkUpdateState] = useState<ApkUpdateState | null>(null);
 
   useEffect(() => {
-    const unsub = subscribeToUpdates((st) => {
+    const unsubOta = subscribeToUpdates((st) => {
       setUpdateStatus(st);
     });
-    return unsub;
+    const unsubApk = subscribeToApkUpdates((st) => {
+      setApkUpdateState(st);
+    });
+    return () => {
+      unsubOta();
+      unsubApk();
+    };
   }, []);
 
   const handleManualCheckUpdates = useCallback(async () => {
+    if (apkUpdateState?.availableRelease) {
+      closeProfileModal();
+      openApkUpdateModal();
+      return;
+    }
+
     if (updateStatus?.isUpdatePending) {
       await reloadAppToApplyUpdate();
       return;
     }
 
     setIsCheckingUpdates(true);
+    const apkRelease = await checkForNativeApkUpdate({ force: true, openModalIfAvailable: true });
+    if (apkRelease) {
+      setIsCheckingUpdates(false);
+      closeProfileModal();
+      openApkUpdateModal();
+      return;
+    }
+
     const result = await checkAndApplyUpdateManually();
     setIsCheckingUpdates(false);
 
@@ -231,12 +258,13 @@ export const ProfileModal: React.FC = () => {
     } else if (result.error) {
       Alert.alert('Update Status', result.error);
     } else {
+      const nativeBuild = apkUpdateState?.currentNativeVersion || APP_CONFIG.baseVersion;
       Alert.alert(
         'Up to Date! 🎉',
-        `You are running the latest version: Shorty ${APP_CONFIG.otaVersion} (${APP_CONFIG.releaseTag})`
+        `You are running the latest version: Shorty ${APP_CONFIG.otaVersion} (Build ${nativeBuild} • ${APP_CONFIG.channel})`
       );
     }
-  }, [updateStatus]);
+  }, [apkUpdateState, updateStatus, closeProfileModal]);
 
   // Save profile changes
   const handleSaveProfile = useCallback(async () => {
@@ -400,6 +428,11 @@ export const ProfileModal: React.FC = () => {
     ]);
   }, [signOut, closeProfileModal]);
 
+  const sectionCardStyle = useMemo(
+    () => [styles.sectionGlassCard, themeMode === 'oled' && styles.oledCardSurface],
+    [themeMode]
+  );
+
   if (!isProfileModalVisible) return null;
 
   const initials =
@@ -410,6 +443,52 @@ export const ProfileModal: React.FC = () => {
       .slice(0, 2)
       .join('') || 'U';
 
+  const softwareUpdatesCard = (
+    <GlassCard style={sectionCardStyle}>
+      <Text style={styles.sectionTitle}>SOFTWARE UPDATES & ABOUT</Text>
+      <View style={styles.aboutRow}>
+        <View style={styles.aboutInfoCol}>
+          <Text style={styles.aboutAppName}>Shorty Music</Text>
+          <Text style={styles.aboutVersion}>
+            Version {APP_CONFIG.otaVersion} • Build{' '}
+            {apkUpdateState?.currentNativeVersion || APP_CONFIG.baseVersion} • {APP_CONFIG.channel}
+          </Text>
+          {apkUpdateState?.availableRelease ? (
+            <Text style={styles.aboutApkReady}>
+              New APK {apkUpdateState.availableRelease.displayVersion} ready to download
+            </Text>
+          ) : null}
+        </View>
+        <TouchableOpacity
+          onPress={handleManualCheckUpdates}
+          disabled={isCheckingUpdates}
+          style={[
+            styles.checkUpdateBtn,
+            apkUpdateState?.availableRelease ? styles.checkUpdateBtnHighlight : null,
+          ]}
+          activeOpacity={0.8}
+        >
+          {isCheckingUpdates ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <Text
+              style={[
+                styles.checkUpdateBtnText,
+                apkUpdateState?.availableRelease ? styles.checkUpdateBtnHighlightText : null,
+              ]}
+            >
+              {apkUpdateState?.availableRelease
+                ? 'Download APK'
+                : updateStatus?.isUpdatePending
+                  ? 'Restart to Apply'
+                  : 'Check for Updates'}
+            </Text>
+          )}
+        </TouchableOpacity>
+      </View>
+    </GlassCard>
+  );
+
   return (
     <Modal
       visible={isProfileModalVisible}
@@ -419,22 +498,32 @@ export const ProfileModal: React.FC = () => {
       onRequestClose={closeProfileModal}
     >
       <View style={[styles.modalBackdrop, isTablet && styles.tabletBackdrop]}>
-        <View style={[styles.container, isTablet && styles.tabletContainer]}>
+        <View style={[styles.container, { backgroundColor: bgHex }, isTablet && styles.tabletContainer]}>
           {/* Ambient Liquid Glass Atmosphere */}
           <LinearGradient
-            colors={['#0F1522', '#080C14', '#04060A']}
+            colors={
+              themeMode === 'oled'
+                ? ['#000000', '#000000', '#050507']
+                : themeMode === 'midnight'
+                  ? ['#0F1522', '#080C14', '#04060A']
+                  : ['#18181B', bgHex, surfaceHex]
+            }
             style={StyleSheet.absoluteFill}
           />
-          <BlurView
-            intensity={Platform.OS === 'ios' ? 40 : 25}
-            tint="dark"
-            style={StyleSheet.absoluteFill}
-          />
+          {Platform.OS === 'ios' && (
+            <BlurView
+              intensity={40}
+              tint="dark"
+              style={StyleSheet.absoluteFill}
+            />
+          )}
 
           {/* Toast Notification Pill */}
           {toastMessage && (
             <View style={[styles.toastContainer, { top: insets.top + 60 }]}>
-              <BlurView intensity={35} tint="dark" style={StyleSheet.absoluteFill} />
+              {Platform.OS === 'ios' && (
+                <BlurView intensity={35} tint="dark" style={StyleSheet.absoluteFill} />
+              )}
               <View style={[styles.toastPill, { borderColor: accent.hex }]}>
                 <Ionicons name="sparkles" size={15} color={accent.hex} />
                 <Text style={styles.toastText}>{toastMessage}</Text>
@@ -466,9 +555,11 @@ export const ProfileModal: React.FC = () => {
               <TouchableOpacity
                 onPress={handleSignOut}
                 style={styles.headerSignOutBtn}
-                activeOpacity={0.7}
+                activeOpacity={0.75}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               >
-                <Ionicons name="log-out-outline" size={17} color="#EF4444" />
+                <Ionicons name="log-out-outline" size={15} color="#FCA5A5" />
+                <Text style={styles.headerSignOutText}>Sign Out</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -476,63 +567,39 @@ export const ProfileModal: React.FC = () => {
           {/* Liquid Glass Segmented Pill Switcher */}
           <View style={styles.segmentedContainer}>
             <View style={styles.segmentedPillWrapper}>
-              <TouchableOpacity
-                style={[
-                  styles.segmentTab,
-                  activeTab === 'profile' && [styles.segmentTabActive, { borderColor: accent.hex }],
-                ]}
-                activeOpacity={0.8}
-                onPress={() => setActiveTab('profile')}
-              >
-                {activeTab === 'profile' && (
-                  <LinearGradient
-                    colors={['rgba(255, 255, 255, 0.16)', 'rgba(255, 255, 255, 0.05)']}
-                    style={StyleSheet.absoluteFill}
-                  />
-                )}
-                <Ionicons
-                  name="person-circle-outline"
-                  size={16}
-                  color={activeTab === 'profile' ? '#FFFFFF' : '#94A3B8'}
-                />
-                <Text
-                  style={[
-                    styles.segmentLabel,
-                    activeTab === 'profile' ? styles.segmentLabelActive : styles.segmentLabelInactive,
-                  ]}
-                >
-                  Profile
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[
-                  styles.segmentTab,
-                  activeTab === 'settings' && [styles.segmentTabActive, { borderColor: accent.hex }],
-                ]}
-                activeOpacity={0.8}
-                onPress={() => setActiveTab('settings')}
-              >
-                {activeTab === 'settings' && (
-                  <LinearGradient
-                    colors={['rgba(255, 255, 255, 0.16)', 'rgba(255, 255, 255, 0.05)']}
-                    style={StyleSheet.absoluteFill}
-                  />
-                )}
-                <Ionicons
-                  name="settings-outline"
-                  size={16}
-                  color={activeTab === 'settings' ? '#FFFFFF' : '#94A3B8'}
-                />
-                <Text
-                  style={[
-                    styles.segmentLabel,
-                    activeTab === 'settings' ? styles.segmentLabelActive : styles.segmentLabelInactive,
-                  ]}
-                >
-                  Settings
-                </Text>
-              </TouchableOpacity>
+              {(
+                [
+                  { id: 'profile', label: 'Profile', icon: 'person-circle-outline' },
+                  { id: 'settings', label: 'Settings', icon: 'settings-outline' },
+                ] as const
+              ).map((tab) => {
+                const isSelected = activeTab === tab.id;
+                return (
+                  <Pressable
+                    key={tab.id}
+                    collapsable={false}
+                    style={[
+                      styles.segmentTab,
+                      isSelected && [styles.segmentTabActive, { borderColor: accent.hex }],
+                    ]}
+                    onPress={() => setActiveTab(tab.id)}
+                  >
+                    <Ionicons
+                      name={tab.icon}
+                      size={16}
+                      color={isSelected ? '#FFFFFF' : '#CBD5E1'}
+                    />
+                    <Text
+                      style={[
+                        styles.segmentLabel,
+                        isSelected ? styles.segmentLabelActive : styles.segmentLabelInactive,
+                      ]}
+                    >
+                      {tab.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
             </View>
           </View>
 
@@ -541,7 +608,7 @@ export const ProfileModal: React.FC = () => {
             showsVerticalScrollIndicator={false}
             contentContainerStyle={[
               styles.scrollContent,
-              { paddingBottom: isTablet ? 40 : insets.bottom + 60 },
+              { paddingBottom: isTablet ? 40 : Math.max(insets.bottom, 20) + 72 },
             ]}
           >
             {/* ============================================================== */}
@@ -550,7 +617,7 @@ export const ProfileModal: React.FC = () => {
             {activeTab === 'profile' && (
               <>
                 {/* 1. Identity & Account Card */}
-                <GlassCard style={styles.sectionGlassCard}>
+                <GlassCard style={sectionCardStyle}>
                   <View style={styles.avatarRow}>
                     <TouchableOpacity
                       onPress={handleAvatarOptions}
@@ -680,8 +747,11 @@ export const ProfileModal: React.FC = () => {
                   )}
                 </GlassCard>
 
+                {/* Software Updates & About (directly visible on Profile tab) */}
+                {softwareUpdatesCard}
+
                 {/* 2. Listening Milestones */}
-                <GlassCard style={styles.sectionGlassCard}>
+                <GlassCard style={sectionCardStyle}>
                   <Text style={styles.sectionTitle}>LISTENING STATS</Text>
                   <View style={styles.statsGrid}>
                     <View style={styles.statBox}>
@@ -708,7 +778,7 @@ export const ProfileModal: React.FC = () => {
                 </GlassCard>
 
                 {/* 3. Music Languages Preferences */}
-                <GlassCard style={styles.sectionGlassCard}>
+                <GlassCard style={sectionCardStyle}>
                   <View style={styles.sectionHeaderRow}>
                     <Text style={styles.sectionTitle}>MUSIC LANGUAGES</Text>
                     <Text style={styles.sectionHint}>Select your feed languages</Text>
@@ -739,7 +809,7 @@ export const ProfileModal: React.FC = () => {
                 </GlassCard>
 
                 {/* 4. Streaming Audio Quality Tier */}
-                <GlassCard style={styles.sectionGlassCard}>
+                <GlassCard style={sectionCardStyle}>
                   <Text style={styles.sectionTitle}>STREAMING QUALITY</Text>
                   <Text style={styles.sectionSubtitle}>
                     Select your default master bitrate for online listening.
@@ -793,7 +863,7 @@ export const ProfileModal: React.FC = () => {
             {activeTab === 'settings' && (
               <>
                 {/* 1. Appearance & Theme Atmosphere */}
-                <GlassCard style={styles.sectionGlassCard}>
+                <GlassCard style={sectionCardStyle}>
                   <Text style={styles.sectionTitle}>APPEARANCE & THEME</Text>
                   <Text style={styles.sectionSubtitle}>
                     Customize your visual atmosphere and pitch-black OLED power saving.
@@ -857,7 +927,7 @@ export const ProfileModal: React.FC = () => {
                 </GlassCard>
 
                 {/* 2. Playback Engine & Transitions */}
-                <GlassCard style={styles.sectionGlassCard}>
+                <GlassCard style={sectionCardStyle}>
                   <Text style={styles.sectionTitle}>PLAYBACK & TRANSITIONS</Text>
                   <Text style={styles.sectionSubtitle}>
                     Smart track-blending and seamless preloading between songs.
@@ -915,7 +985,7 @@ export const ProfileModal: React.FC = () => {
                 </GlassCard>
 
                 {/* 3. Storage & Cache Management */}
-                <GlassCard style={styles.sectionGlassCard}>
+                <GlassCard style={sectionCardStyle}>
                   <Text style={styles.sectionTitle}>STORAGE & CACHE</Text>
                   <Text style={styles.sectionSubtitle}>
                     Manage cached audio streams and cover images on this device.
@@ -966,31 +1036,7 @@ export const ProfileModal: React.FC = () => {
                 </GlassCard>
 
                 {/* 4. Software Updates & About */}
-                <GlassCard style={styles.sectionGlassCard}>
-                  <Text style={styles.sectionTitle}>SOFTWARE UPDATES & ABOUT</Text>
-                  <View style={styles.aboutRow}>
-                    <View>
-                      <Text style={styles.aboutAppName}>Shorty Music</Text>
-                      <Text style={styles.aboutVersion}>
-                        Version {APP_CONFIG.otaVersion} • {APP_CONFIG.channel}
-                      </Text>
-                    </View>
-                    <TouchableOpacity
-                      onPress={handleManualCheckUpdates}
-                      disabled={isCheckingUpdates}
-                      style={styles.checkUpdateBtn}
-                      activeOpacity={0.8}
-                    >
-                      {isCheckingUpdates ? (
-                        <ActivityIndicator size="small" color="#FFFFFF" />
-                      ) : (
-                        <Text style={styles.checkUpdateBtnText}>
-                          {updateStatus?.isUpdatePending ? 'Restart to Apply' : 'Check Updates'}
-                        </Text>
-                      )}
-                    </TouchableOpacity>
-                  </View>
-                </GlassCard>
+                {softwareUpdatesCard}
               </>
             )}
           </ScrollView>
@@ -1088,14 +1134,21 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   headerSignOutBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: 'rgba(239, 68, 68, 0.12)',
-    borderWidth: 1,
-    borderColor: 'rgba(239, 68, 68, 0.25)',
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 5,
+    height: 34,
+    paddingHorizontal: 11,
+    borderRadius: 17,
+    backgroundColor: 'rgba(239, 68, 68, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(239, 68, 68, 0.35)',
+  },
+  headerSignOutText: {
+    color: '#FCA5A5',
+    fontSize: 12,
+    fontWeight: '700',
   },
   segmentedContainer: {
     paddingHorizontal: 20,
@@ -1112,18 +1165,19 @@ const styles = StyleSheet.create({
   },
   segmentTab: {
     flex: 1,
+    minHeight: 40,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
     paddingVertical: 9,
     borderRadius: 11,
-    position: 'relative',
-    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'transparent',
+    backgroundColor: 'transparent',
   },
   segmentTabActive: {
-    backgroundColor: 'rgba(255, 255, 255, 0.10)',
-    borderWidth: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
   },
   segmentLabel: {
     fontSize: 13,
@@ -1134,7 +1188,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   segmentLabelInactive: {
-    color: '#94A3B8',
+    color: '#CBD5E1',
     fontWeight: '600',
   },
   scrollContent: {
@@ -1144,6 +1198,10 @@ const styles = StyleSheet.create({
   },
   sectionGlassCard: {
     padding: 18,
+  },
+  oledCardSurface: {
+    backgroundColor: '#0A0C10',
+    borderColor: 'rgba(255, 255, 255, 0.09)',
   },
   avatarRow: {
     flexDirection: 'row',
@@ -1634,10 +1692,20 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '800',
   },
+  aboutInfoCol: {
+    flex: 1,
+    paddingRight: 12,
+  },
   aboutVersion: {
     color: '#64748B',
     fontSize: 11.5,
     marginTop: 2,
+  },
+  aboutApkReady: {
+    color: '#22C55E',
+    fontSize: 11.5,
+    fontWeight: '700',
+    marginTop: 4,
   },
   checkUpdateBtn: {
     paddingHorizontal: 12,
@@ -1647,9 +1715,16 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.14)',
   },
+  checkUpdateBtnHighlight: {
+    backgroundColor: 'rgba(34, 197, 94, 0.2)',
+    borderColor: 'rgba(34, 197, 94, 0.45)',
+  },
   checkUpdateBtnText: {
     color: '#FFFFFF',
     fontSize: 11.5,
     fontWeight: '700',
+  },
+  checkUpdateBtnHighlightText: {
+    color: '#22C55E',
   },
 });

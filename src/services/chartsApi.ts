@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Song } from '@/types/music';
+import { decryptSaavnMediaUrl } from './saavnStream';
 
 export const CHARTS_BASE_URL = 'https://ext.sevennova.in/api/charts';
 
@@ -100,7 +101,7 @@ export const EDITORIAL_CHARTS_CONFIG: Record<string, ChartEditorialMetadata> = {
     subtitle: 'National Leaderboard',
     description: 'The most popular songs in India right now, updated daily by Apple Music.',
     platform: 'apple_music',
-    platformLabel: ' Apple Music',
+    platformLabel: 'Apple Music',
     badge: 'National #1',
     accentColor: '#FC3C44',
     gradientColors: ['#FC3C44', '#700B1A'],
@@ -148,7 +149,7 @@ export const EDITORIAL_CHARTS_CONFIG: Record<string, ChartEditorialMetadata> = {
     subtitle: 'City of Dreams',
     description: 'The tracks taking over Mumbai right now — from Bollywood to street rap.',
     platform: 'apple_music',
-    platformLabel: ' Apple Music',
+    platformLabel: 'Apple Music',
     badge: 'City Chart',
     accentColor: '#F59E0B',
     gradientColors: ['#F59E0B', '#78350F'],
@@ -161,7 +162,7 @@ export const EDITORIAL_CHARTS_CONFIG: Record<string, ChartEditorialMetadata> = {
     subtitle: 'Capital Beats',
     description: 'The high-energy Punjabi, Desi hip-hop, and pop hits ruling Delhi NCR.',
     platform: 'apple_music',
-    platformLabel: ' Apple Music',
+    platformLabel: 'Apple Music',
     badge: 'City Chart',
     accentColor: '#8B5CF6',
     gradientColors: ['#8B5CF6', '#3B0764'],
@@ -174,7 +175,7 @@ export const EDITORIAL_CHARTS_CONFIG: Record<string, ChartEditorialMetadata> = {
     subtitle: 'Silicon & Sound',
     description: 'The distinct mix of Kannada hits, South pop, Indie and International beats in Bengaluru.',
     platform: 'apple_music',
-    platformLabel: ' Apple Music',
+    platformLabel: 'Apple Music',
     badge: 'City Chart',
     accentColor: '#06B6D4',
     gradientColors: ['#06B6D4', '#164E63'],
@@ -187,7 +188,7 @@ export const EDITORIAL_CHARTS_CONFIG: Record<string, ChartEditorialMetadata> = {
     subtitle: 'Global Crossroads',
     description: 'The luxury blend of South Asian, Arabic, and Western hits topping the charts in Dubai.',
     platform: 'apple_music',
-    platformLabel: ' Apple Music',
+    platformLabel: 'Apple Music',
     badge: 'City Chart',
     accentColor: '#EC4899',
     gradientColors: ['#EC4899', '#831843'],
@@ -200,7 +201,7 @@ export const EDITORIAL_CHARTS_CONFIG: Record<string, ChartEditorialMetadata> = {
     subtitle: 'Official Ranking',
     description: 'Top individual song streams in India across all genres on Apple Music.',
     platform: 'apple_music',
-    platformLabel: ' Apple Music',
+    platformLabel: 'Apple Music',
     badge: 'Top 50',
     accentColor: '#3B82F6',
     gradientColors: ['#3B82F6', '#1E3A8A'],
@@ -212,7 +213,7 @@ export const EDITORIAL_CHARTS_CONFIG: Record<string, ChartEditorialMetadata> = {
     subtitle: 'Editor’s Choice',
     description: 'Tracks selected from the highest-charting curated playlists across India.',
     platform: 'apple_music',
-    platformLabel: ' Apple Music',
+    platformLabel: 'Apple Music',
     badge: 'Curated',
     accentColor: '#10B981',
     gradientColors: ['#10B981', '#064E3B'],
@@ -224,7 +225,7 @@ export const EDITORIAL_CHARTS_CONFIG: Record<string, ChartEditorialMetadata> = {
     subtitle: 'Complete Soundtracks',
     description: 'The most popular movie soundtracks and artist albums currently charting.',
     platform: 'apple_music',
-    platformLabel: ' Apple Music',
+    platformLabel: 'Apple Music',
     badge: 'Albums',
     accentColor: '#A855F7',
     gradientColors: ['#A855F7', '#581C87'],
@@ -236,7 +237,7 @@ export const EDITORIAL_CHARTS_CONFIG: Record<string, ChartEditorialMetadata> = {
     subtitle: 'Visual Hits',
     description: 'Top-charting music video releases and visual anthems.',
     platform: 'apple_music',
-    platformLabel: ' Apple Music',
+    platformLabel: 'Apple Music',
     badge: 'Videos',
     accentColor: '#F43F5E',
     gradientColors: ['#F43F5E', '#881337'],
@@ -280,18 +281,30 @@ export function chartTrackToSong(track: ResolvedChartTrack, chartName?: string):
   const saavn = track.streams?.saavn;
   const yt = track.streams?.youtube;
 
-  const streamUrl = saavn?.streamUrl || saavn?.mediaUrl || yt?.streamUrl || '';
-  const quality = saavn?.quality || (yt?.quality ? '160kbps' : '320kbps');
-  const source = saavn?.streamUrl ? 'jiosaavn' : 'youtube';
+  // Resolve direct JioSaavn URL if provided or decrypt encrypted_media_url when available
+  let saavnDirectUrl = saavn?.streamUrl || '';
+  if (!saavnDirectUrl && saavn?.mediaUrl) {
+    saavnDirectUrl = saavn.mediaUrl.startsWith('http')
+      ? saavn.mediaUrl
+      : (decryptSaavnMediaUrl(saavn.mediaUrl) || '');
+  }
+
+  // Preserve JioSaavn preference whenever a JioSaavn match exists (even if streamUrl isn't pre-populated)
+  const preferSaavn = Boolean(saavn?.id && (saavnDirectUrl || track.preferredSource !== 'youtube' || !yt));
+  const source = preferSaavn ? 'jiosaavn' : 'youtube';
+  const streamUrl = preferSaavn ? saavnDirectUrl : (yt?.streamUrl || '');
+  const fallbackStreamUrl = preferSaavn ? (yt?.streamUrl || undefined) : undefined;
+  const quality = preferSaavn ? (saavn?.quality || 'Lossless') : (yt?.quality ? 'Opus' : '160kbps');
 
   return {
-    id: saavn?.id || yt?.videoId || `chart_${track.rank}_${encodeURIComponent(track.title)}`,
+    id: preferSaavn ? saavn!.id : (yt?.videoId || saavn?.id || `chart_${track.rank}_${encodeURIComponent(track.title)}`),
     name: track.title,
     artist: track.artist,
     album: track.album || chartName || 'Top Charts',
     duration: track.duration || saavn?.duration || yt?.duration || 210,
     cover: track.cover || saavn?.cover || yt?.thumbnail || '',
     streamUrl,
+    fallbackStreamUrl,
     quality: quality as any,
     source,
     hasLyrics: Boolean(saavn?.hasLyrics),

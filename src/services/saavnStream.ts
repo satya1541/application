@@ -183,6 +183,63 @@ export async function searchSaavnSongs(query: string, page: number = 1, limit: n
   }
 }
 
+/**
+ * Batch-fetches direct JioSaavn stream details by song IDs in a single request.
+ * Used by Charts and fallback recovery so JioSaavn-matched tracks resolve straight
+ * to Akamai/Jio CDN URLs without falling back to YouTube.
+ */
+export async function getSaavnSongsByIds(
+  songIds: string[],
+  timeoutMs: number = 3500
+): Promise<Record<string, ExploreSong>> {
+  const uniqueIds = Array.from(
+    new Set(
+      songIds
+        .map((id) => (id || '').trim())
+        .filter((id) => id.length > 0 && !id.startsWith('yt_') && !id.startsWith('chart_') && !id.startsWith('real-'))
+    )
+  );
+  if (uniqueIds.length === 0) return {};
+
+  const resolvedMap: Record<string, ExploreSong> = {};
+  const BATCH_SIZE = 20;
+
+  for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
+    const chunk = uniqueIds.slice(i, i + BATCH_SIZE);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const url = `https://www.jiosaavn.com/api.php?__call=song.getDetails&_format=json&_marker=0&api_version=4&ctx=web6dot0&pids=${encodeURIComponent(chunk.join(','))}`;
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          'Accept': 'application/json',
+        },
+      });
+      if (!res.ok) continue;
+
+      const data = await res.json();
+      const rawList = Array.isArray(data?.songs)
+        ? data.songs
+        : Object.values(data || {}).filter((v: any) => v && typeof v === 'object' && v.id);
+
+      for (const raw of rawList) {
+        const formatted = formatSaavnSong(raw);
+        if (formatted) {
+          resolvedMap[formatted.id] = formatted;
+        }
+      }
+    } catch {
+      // Ignore individual batch timeout/failure
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return resolvedMap;
+}
+
 const CHART_PLAYLISTS: Record<string, string> = {
   hindi: '1134543272', // Trending Hindi Top 50
   punjabi: '1134543511', // Top Punjabi Hits

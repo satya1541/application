@@ -39,6 +39,34 @@ export function isGorseConfigured(): boolean {
   return Boolean(GORSE_API_URL && GORSE_API_URL.startsWith('http'));
 }
 
+const GENERIC_ALBUM_NOISE_RE = /^(?:top chart|apple_music|youtube music|trending|unknown album|single)$/i;
+
+/**
+ * Normalizes an explicit song language without inventing one for untagged tracks.
+ */
+function extractSongLanguage(song: Song): string {
+  const raw = typeof (song as any).language === 'string' ? (song as any).language.trim() : '';
+  if (!raw || raw.toLowerCase() === 'unknown') {
+    return '';
+  }
+  return raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase();
+}
+
+/**
+ * Fetches JSON with an explicit timeout so slow network conditions never stall queue seeding.
+ */
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 3000): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Register or update a track in Gorse's item database with full metadata in Comment.
  * Non-blocking fire-and-forget.
@@ -53,29 +81,28 @@ export async function syncSongToGorse(song: Song): Promise<void> {
   syncedItemsCache.add(songId);
 
   try {
-    const rawLang = String((song as any).language || 'Hindi').trim();
-    const langFormatted = rawLang.charAt(0).toUpperCase() + rawLang.slice(1).toLowerCase();
-
-    // Broad categories for coarse filtering
+    const langFormatted = extractSongLanguage(song);
     const categories: string[] = [
       'music',
-      langFormatted.toLowerCase(),
+      ...(langFormatted ? [langFormatted.toLowerCase()] : []),
       song.source || 'jiosaavn',
     ].filter(Boolean);
 
-    // Individual artist tokens for tag similarity
     const individualArtists = (song.artist || '')
       .split(/[,/&|]/)
       .map((a) => a.trim())
-      .filter(Boolean);
+      .filter((a) => a.length > 0 && a.toLowerCase() !== 'unknown artist');
 
-    // Detailed metadata labels for Factorization Machine ranker & tag matching
+    const albumLabel =
+      song.album && !GENERIC_ALBUM_NOISE_RE.test(song.album.trim()) && !/top\s*chart/i.test(song.album)
+        ? song.album.trim()
+        : '';
+
     const labels: string[] = [
       ...individualArtists,
-      langFormatted,
-      song.quality || 'Lossless',
-      song.album,
-    ].filter(Boolean) as string[];
+      ...(langFormatted ? [langFormatted] : []),
+      ...(albumLabel ? [albumLabel] : []),
+    ];
 
     const songMeta = {
       id: songId,
@@ -87,7 +114,7 @@ export async function syncSongToGorse(song: Song): Promise<void> {
       streamUrl: song.streamUrl || '',
       quality: song.quality || 'Lossless',
       source: song.source || 'jiosaavn',
-      language: langFormatted,
+      language: langFormatted || undefined,
     };
 
     const payload: GorseItemPayload = {
@@ -111,7 +138,7 @@ export async function syncSongToGorse(song: Song): Promise<void> {
 
 /**
  * Record a user interaction signal (play, like, skip, finish) to Gorse.
- * Non-blocking fire-and-forget.
+ * Invalidates cached recommendations for that user so upcoming refreshes reflect fresh feedback.
  */
 export async function recordGorseFeedback(
   userId: string,
@@ -119,6 +146,13 @@ export async function recordGorseFeedback(
   feedbackType: GorseFeedbackType
 ): Promise<void> {
   if (!isGorseConfigured() || !userId || !song?.id) return;
+
+  const userPrefix = `rec_${userId}_`;
+  for (const key of recCache.keys()) {
+    if (key.startsWith(userPrefix)) {
+      recCache.delete(key);
+    }
+  }
 
   // Background ensure the track exists in Gorse catalog
   syncSongToGorse(song).catch(() => {});
@@ -203,41 +237,31 @@ export async function getGorseSongById(songId: string): Promise<Song | null> {
 
 /**
  * Fetch personalized recommended song IDs for a specific user from Gorse.
+ * Returns [] on cold start so caller can fall back cleanly rather than mixing global popular charts.
  */
 export async function getPersonalizedRecommendations(
   userId: string,
-  count = 20
+  count = 20,
+  options?: { bypassCache?: boolean }
 ): Promise<string[]> {
   if (!isGorseConfigured() || !userId) return [];
 
   const cacheKey = `rec_${userId}_${count}`;
-  const cached = recCache.get(cacheKey);
-  if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
-    return cached.data;
+  if (!options?.bypassCache) {
+    const cached = recCache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+      return cached.data;
+    }
   }
 
   try {
-    // 1. Try personal collaborative filtering
-    const res = await fetch(`${GORSE_API_URL}/api/recommend/${encodeURIComponent(userId)}?n=${count}`);
-    if (res.ok) {
-      const ids: string[] = await res.json();
-      if (Array.isArray(ids) && ids.length > 0) {
-        recCache.set(cacheKey, { data: ids, timestamp: Date.now() });
-        return ids;
-      }
-    }
-
-    // 2. Cold-start fallback: Gorse non-personalized popular leaderboard
-    const popRes = await fetch(`${GORSE_API_URL}/api/non-personalized/popular?n=${count}`);
-    if (popRes.ok) {
-      const popular = await popRes.json();
-      if (Array.isArray(popular) && popular.length > 0) {
-        const ids = popular.map((n: any) => (typeof n === 'string' ? n : n.Id || n.id)).filter(Boolean);
-        if (ids.length > 0) {
-          recCache.set(cacheKey, { data: ids, timestamp: Date.now() });
-          return ids;
-        }
-      }
+    const ids = await fetchJsonWithTimeout<string[]>(
+      `${GORSE_API_URL}/api/recommend/${encodeURIComponent(userId)}?n=${count}`,
+      3000
+    );
+    if (Array.isArray(ids) && ids.length > 0) {
+      recCache.set(cacheKey, { data: ids, timestamp: Date.now() });
+      return ids;
     }
 
     return [];
@@ -249,6 +273,7 @@ export async function getPersonalizedRecommendations(
 
 /**
  * Fetch similar song IDs ("Song Radio") for an item ID.
+ * Never falls back to global non-personalized popular tracks when neighbors are empty.
  */
 export async function getSimilarSongIds(songId: string, count = 10): Promise<string[]> {
   if (!isGorseConfigured() || !songId) return [];
@@ -260,32 +285,17 @@ export async function getSimilarSongIds(songId: string, count = 10): Promise<str
   }
 
   try {
-    // 1. Try item neighbors (tags & collaborative item-to-item)
-    const res = await fetch(`${GORSE_API_URL}/api/item/${encodeURIComponent(songId)}/neighbors?n=${count}`);
-    if (res.ok) {
-      const neighbors = await res.json();
-      if (Array.isArray(neighbors) && neighbors.length > 0) {
-        const ids = neighbors.map((n: any) => (typeof n === 'string' ? n : n.Id || n.id)).filter(Boolean);
-        if (ids.length > 0) {
-          recCache.set(cacheKey, { data: ids, timestamp: Date.now() });
-          return ids;
-        }
-      }
-    }
-
-    // 2. Fallback to Gorse popular leaderboard during cold-start (filter out the seed song itself)
-    const popRes = await fetch(`${GORSE_API_URL}/api/non-personalized/popular?n=${count + 2}`);
-    if (popRes.ok) {
-      const popular = await popRes.json();
-      if (Array.isArray(popular) && popular.length > 0) {
-        const ids = popular
-          .map((n: any) => (typeof n === 'string' ? n : n.Id || n.id))
-          .filter((id) => id && id !== songId)
-          .slice(0, count);
-        if (ids.length > 0) {
-          recCache.set(cacheKey, { data: ids, timestamp: Date.now() });
-          return ids;
-        }
+    const neighbors = await fetchJsonWithTimeout<Array<string | { Id?: string; id?: string }>>(
+      `${GORSE_API_URL}/api/item/${encodeURIComponent(songId)}/neighbors?n=${count}`,
+      2500
+    );
+    if (Array.isArray(neighbors) && neighbors.length > 0) {
+      const ids = neighbors
+        .map((n) => (typeof n === 'string' ? n : n?.Id || n?.id || ''))
+        .filter((id) => Boolean(id) && id !== songId);
+      if (ids.length > 0) {
+        recCache.set(cacheKey, { data: ids, timestamp: Date.now() });
+        return ids;
       }
     }
 
@@ -301,13 +311,14 @@ export async function getSimilarSongIds(songId: string, count = 10): Promise<str
  */
 export async function getGorseRecommendedSongs(
   userId: string,
-  count = 10
+  count = 20,
+  options?: { bypassCache?: boolean }
 ): Promise<Song[]> {
-  const ids = await getPersonalizedRecommendations(userId, count);
+  const ids = await getPersonalizedRecommendations(userId, count, options);
   if (!ids || ids.length === 0) return [];
 
   const results = await Promise.all(ids.map((id) => getGorseSongById(id)));
-  return results.filter((song): song is Song => song !== null);
+  return results.filter((song): song is Song => Boolean(song?.id && song?.name));
 }
 
 /**
@@ -322,5 +333,5 @@ export async function getGorseSimilarSongs(
   if (!ids || ids.length === 0) return [];
 
   const results = await Promise.all(ids.map((id) => getGorseSongById(id)));
-  return results.filter((song): song is Song => song !== null);
+  return results.filter((song): song is Song => Boolean(song?.id && song?.name));
 }
