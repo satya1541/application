@@ -5,10 +5,10 @@
 export const APP_CONFIG = {
   name: 'Shorty',
   baseVersion: '10.0',
-  otaVersion: '10.0.6',
-  releaseTag: 'v10.0.6',
+  otaVersion: '10.0.7',
+  releaseTag: 'v10.0.7',
   releaseName:
-    'Shorty 10.0.6 (Preview): Full-bleed card thumbnail crop, instant Opus video startup, and 720p60 dev mode',
+    'Shorty 10.0.7 (Preview): One-time session reset, full cache purge, and fresh sign-in',
   releaseDate: '2026-12-08',
   channel: 'preview',
 };

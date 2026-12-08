@@ -8,6 +8,7 @@ import React, {
   ReactNode,
 } from 'react';
 import { Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { User, Session } from '@supabase/supabase-js';
 import * as WebBrowser from 'expo-web-browser';
 import * as Linking from 'expo-linking';
@@ -20,6 +21,8 @@ import {
   isSupabaseConfigured,
 } from '@/services/supabase';
 import { SafeStorage } from '@/services/storage';
+import { clearAllCache } from '@/services/cacheManager';
+import { clearAllChartsCache } from '@/services/chartsApi';
 import { getSoundStats } from '@/services/cloudSyncService';
 import {
   saveGoogleYouTubeTokens,
@@ -33,6 +36,7 @@ WebBrowser.maybeCompleteAuthSession();
 
 const LOCAL_GUEST_PROFILE_KEY = '@shorty_guest_profile_v1';
 const GUEST_MODE_ENABLED_KEY = '@shorty_guest_mode_enabled_v1';
+const FORCE_LOGOUT_CACHE_RESET_KEY = '@shorty_force_logout_cache_reset_v10_0_7';
 
 interface AuthContextType {
   user: User | null;
@@ -178,6 +182,23 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     let isMounted = true;
 
     async function initAuth() {
+      // One-time forced logout & full device cache reset for v10.0.7 rollout
+      try {
+        const hasReset = await SafeStorage.getItem(FORCE_LOGOUT_CACHE_RESET_KEY);
+        if (hasReset !== 'true') {
+          if (isSupabaseConfigured()) {
+            await supabase.auth.signOut().catch(() => {});
+          }
+          await clearGoogleYouTubeTokens().catch(() => {});
+          await clearAllChartsCache().catch(() => {});
+          await clearAllCache().catch(() => {});
+          await SafeStorage.removeItem(GUEST_MODE_ENABLED_KEY).catch(() => {});
+          await SafeStorage.removeItem(LOCAL_GUEST_PROFILE_KEY).catch(() => {});
+          await AsyncStorage.clear().catch(() => {});
+          await SafeStorage.setItem(FORCE_LOGOUT_CACHE_RESET_KEY, 'true').catch(() => {});
+        }
+      } catch {}
+
       // Restore persistent YouTube connection status from local cache immediately
       const persistentYtConnected = await isYouTubeConnected();
       if (isMounted) setIsYouTubeLinkedState(persistentYtConnected);
