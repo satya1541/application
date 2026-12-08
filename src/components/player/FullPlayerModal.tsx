@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import {
   Modal,
   View,
@@ -196,14 +196,11 @@ export const FullPlayerModal: React.FC = () => {
   const translateY = useRef(new Animated.Value(screenHeight)).current;
   const isClosingRef = useRef(false);
   const isOpenRef = useRef(false);
+  const prevVisibleRef = useRef(false);
   const showLyricsRef = useRef(showLyrics);
   showLyricsRef.current = showLyrics;
 
-  const animateOpen = () => {
-    isClosingRef.current = false;
-    isOpenRef.current = true;
-    setVisible(true);
-
+  const runOpenSpring = () => {
     translateY.stopAnimation();
     Animated.spring(translateY, {
       toValue: 0,
@@ -214,8 +211,26 @@ export const FullPlayerModal: React.FC = () => {
     }).start();
   };
 
+  useLayoutEffect(() => {
+    if (visible && !prevVisibleRef.current) {
+      translateY.setValue(screenHeight);
+      runOpenSpring();
+    }
+    prevVisibleRef.current = visible;
+  }, [visible, screenHeight]);
+
+  const animateOpen = () => {
+    isClosingRef.current = false;
+    isOpenRef.current = true;
+    if (visible) {
+      runOpenSpring();
+    } else {
+      setVisible(true);
+    }
+  };
+
   const animateClose = (velocity?: number) => {
-    if (isClosingRef.current) return;
+    if (isClosingRef.current || !isOpenRef.current) return;
     isClosingRef.current = true;
     isOpenRef.current = false;
     translateY.stopAnimation();
@@ -232,7 +247,12 @@ export const FullPlayerModal: React.FC = () => {
       friction: 12,
       velocity: initialVelocity,
       useNativeDriver: true,
-    }).start(() => {
+    }).start(({ finished }) => {
+      // If interrupted by animateOpen(), do not hide or reset the modal
+      if (!finished || isOpenRef.current) {
+        isClosingRef.current = false;
+        return;
+      }
       lockPortraitAsync();
       closeFullPlayer();
       setVisible(false);
