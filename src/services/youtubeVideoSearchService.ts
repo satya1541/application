@@ -3,6 +3,7 @@
  * Extracts video search results and unthrottled HLS video+audio streams directly from YouTube InnerTube.
  */
 
+import * as FileSystem from 'expo-file-system/legacy';
 import { SafeStorage } from './storage';
 import { YOUTUBE_MUSIC_CHANNEL_PLAYLISTS } from './youtubeMusicChannelPlaylists';
 import { getYouTubeVisitorData } from './youtubeStreamResolver';
@@ -403,6 +404,73 @@ export async function fetchNextYouTubeSearchVideos(
 }
 
 /**
+ * In __DEV__, filters the YouTube HLS master playlist down to 720p 60fps (or <= 720p fallback)
+ * and writes a local .m3u8 manifest so ExoPlayer / AVPlayer stays locked at 720p 60fps.
+ */
+async function buildDev720p60HlsManifest(videoId: string, hlsUrl: string): Promise<string> {
+  try {
+    if (!FileSystem.cacheDirectory) return hlsUrl;
+
+    const ctrl = new AbortController();
+    const timeout = setTimeout(() => ctrl.abort(), 3500);
+    const res = await fetch(hlsUrl, { signal: ctrl.signal });
+    clearTimeout(timeout);
+    if (!res.ok) return hlsUrl;
+
+    const manifest = await res.text();
+    const lines = manifest.split(/\r?\n/);
+
+    const headerLines: string[] = [];
+    const variants: { infLine: string; urlLine: string; height: number; fps: number; bandwidth: number }[] = [];
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line) continue;
+
+      if (line.startsWith('#EXT-X-STREAM-INF:')) {
+        const nextLine = lines[i + 1]?.trim();
+        if (nextLine && !nextLine.startsWith('#')) {
+          const resMatch = line.match(/RESOLUTION=\d+x(\d+)/i);
+          const fpsMatch = line.match(/FRAME-RATE=([\d.]+)/i);
+          const bwMatch = line.match(/BANDWIDTH=(\d+)/i);
+          variants.push({
+            infLine: line,
+            urlLine: nextLine,
+            height: resMatch ? parseInt(resMatch[1], 10) : 0,
+            fps: fpsMatch ? parseFloat(fpsMatch[1]) : 30,
+            bandwidth: bwMatch ? parseInt(bwMatch[1], 10) : 0,
+          });
+          i++; // skip URL line
+        }
+      } else if (!line.startsWith('#EXT-X-I-FRAME-STREAM-INF:')) {
+        headerLines.push(line);
+      }
+    }
+
+    if (variants.length === 0) return hlsUrl;
+
+    const scoreDevVariant = (v: typeof variants[number]): number => {
+      let s = 0;
+      if (v.height === 720) s += 100000000;
+      else if (v.height > 0 && v.height < 720) s += 10000000 + v.height * 1000;
+      if (v.fps >= 50) s += 50000000;
+      s += Math.min(v.bandwidth, 9000000);
+      return s;
+    };
+
+    variants.sort((a, b) => scoreDevVariant(b) - scoreDevVariant(a));
+    const best = variants[0];
+
+    const filteredManifest = [...headerLines, best.infLine, best.urlLine, ''].join('\n');
+    const localUri = `${FileSystem.cacheDirectory}yt_dev_720p60_${videoId}.m3u8`;
+    await FileSystem.writeAsStringAsync(localUri, filteredManifest);
+    return localUri;
+  } catch {
+    return hlsUrl;
+  }
+}
+
+/**
  * Resolves standalone video stream details (HLS manifest URL + metadata)
  * for playback in an independent video player.
  */
@@ -494,44 +562,53 @@ export async function resolveYouTubeStandaloneVideoStream(
 
     // Determine highest available stream quality (4K 60fps, 2K 60fps, 1080p 60fps, etc.)
     const adaptive = data?.streamingData?.adaptiveFormats || [];
-    let qualityBadge = '1080p 60fps';
+    let qualityBadge = __DEV__ ? '720p 60fps' : '1080p 60fps';
 
-    const has4k60 = adaptive.some(
+    const has720p60 = adaptive.some(
       (f: any) =>
-        (f.qualityLabel?.includes('2160p60') || (f.height >= 2160 && (f.fps || 0) >= 50))
-    );
-    const has4k = adaptive.some(
-      (f: any) => f.qualityLabel?.includes('2160p') || f.height >= 2160
-    );
-    const has2k60 = adaptive.some(
-      (f: any) =>
-        (f.qualityLabel?.includes('1440p60') || (f.height >= 1440 && (f.fps || 0) >= 50))
-    );
-    const has2k = adaptive.some(
-      (f: any) => f.qualityLabel?.includes('1440p') || f.height >= 1440
-    );
-    const has1080p60 = adaptive.some(
-      (f: any) =>
-        (f.qualityLabel?.includes('1080p60') || (f.height >= 1080 && (f.fps || 0) >= 50))
-    );
-    const has1080p = adaptive.some(
-      (f: any) => f.qualityLabel?.includes('1080p') || f.height >= 1080
+        (f.qualityLabel?.includes('720p60') || (f.height === 720 && (f.fps || 0) >= 50))
     );
 
-    if (has4k60) {
-      qualityBadge = '4K 60fps';
-    } else if (has4k) {
-      qualityBadge = '4K UHD';
-    } else if (has2k60) {
-      qualityBadge = '2K 60fps';
-    } else if (has2k) {
-      qualityBadge = '2K QHD';
-    } else if (has1080p60) {
-      qualityBadge = '1080p 60fps';
-    } else if (has1080p) {
-      qualityBadge = '1080p HD';
+    if (__DEV__) {
+      qualityBadge = has720p60 ? '720p 60fps' : '720p HD';
     } else {
-      qualityBadge = '720p HD';
+      const has4k60 = adaptive.some(
+        (f: any) =>
+          (f.qualityLabel?.includes('2160p60') || (f.height >= 2160 && (f.fps || 0) >= 50))
+      );
+      const has4k = adaptive.some(
+        (f: any) => f.qualityLabel?.includes('2160p') || f.height >= 2160
+      );
+      const has2k60 = adaptive.some(
+        (f: any) =>
+          (f.qualityLabel?.includes('1440p60') || (f.height >= 1440 && (f.fps || 0) >= 50))
+      );
+      const has2k = adaptive.some(
+        (f: any) => f.qualityLabel?.includes('1440p') || f.height >= 1440
+      );
+      const has1080p60 = adaptive.some(
+        (f: any) =>
+          (f.qualityLabel?.includes('1080p60') || (f.height >= 1080 && (f.fps || 0) >= 50))
+      );
+      const has1080p = adaptive.some(
+        (f: any) => f.qualityLabel?.includes('1080p') || f.height >= 1080
+      );
+
+      if (has4k60) {
+        qualityBadge = '4K 60fps';
+      } else if (has4k) {
+        qualityBadge = '4K UHD';
+      } else if (has2k60) {
+        qualityBadge = '2K 60fps';
+      } else if (has2k) {
+        qualityBadge = '2K QHD';
+      } else if (has1080p60) {
+        qualityBadge = '1080p 60fps';
+      } else if (has1080p) {
+        qualityBadge = '1080p HD';
+      } else {
+        qualityBadge = '720p HD';
+      }
     }
 
     const isLiveStream = Boolean(
@@ -539,9 +616,14 @@ export async function resolveYouTubeStandaloneVideoStream(
       data?.videoDetails?.isLiveContent
     );
 
+    const effectiveHlsUrl =
+      __DEV__ && !isLiveStream
+        ? await buildDev720p60HlsManifest(cleanId, hlsUrl)
+        : hlsUrl;
+
     const details: StandaloneVideoStreamDetails = {
       videoId: cleanId,
-      hlsUrl,
+      hlsUrl: effectiveHlsUrl,
       title,
       author,
       durationSeconds: isLiveStream ? 0 : durationSeconds,

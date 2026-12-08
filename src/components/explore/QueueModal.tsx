@@ -14,7 +14,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image as ExpoImage } from 'expo-image';
 import { useAudio } from '@/contexts/AudioContext';
 import { SongItemRow } from '../common/SongItemRow';
-import { getSafeCoverArt } from '@/services/imageUtils';
+import {
+  getSafeCoverArt,
+  needsYouTubeLetterboxCrop,
+  YOUTUBE_LETTERBOX_CROP_STYLE,
+} from '@/services/imageUtils';
 import { Song } from '@/types/music';
 import { useAppTheme } from '@/contexts/ThemeContext';
 import { GLASS_THEME } from '@/constants/glassTheme';
@@ -134,11 +138,20 @@ export const QueueModal: React.FC<QueueModalProps> = ({
               </View>
 
               <View style={[styles.nowPlayingCard, { backgroundColor: surfaceHex }]}>
-                <ExpoImage
-                  source={{ uri: getSafeCoverArt(currentSong.cover, currentSong.id) }}
-                  style={styles.nowPlayingCover}
-                  contentFit="cover"
-                />
+                <View style={styles.nowPlayingCoverWrapper}>
+                  <ExpoImage
+                    source={{ uri: getSafeCoverArt(currentSong.cover, currentSong.id) }}
+                    style={[
+                      styles.nowPlayingCover,
+                      needsYouTubeLetterboxCrop(
+                        currentSong.cover,
+                        currentSong.id,
+                        currentSong.source
+                      ) && YOUTUBE_LETTERBOX_CROP_STYLE,
+                    ]}
+                    contentFit="cover"
+                  />
+                </View>
                 <View style={styles.nowPlayingMeta}>
                   <Text style={styles.nowPlayingTitle} numberOfLines={1}>
                     {currentSong.name}
@@ -191,11 +204,17 @@ export const QueueModal: React.FC<QueueModalProps> = ({
                     onPress={() => playSong(song)}
                     activeOpacity={0.7}
                   >
-                    <ExpoImage
-                      source={{ uri: getSafeCoverArt(song.cover, song.id) }}
-                      style={styles.queueCover}
-                      contentFit="cover"
-                    />
+                    <View style={styles.queueCoverWrapper}>
+                      <ExpoImage
+                        source={{ uri: getSafeCoverArt(song.cover, song.id) }}
+                        style={[
+                          styles.queueCover,
+                          needsYouTubeLetterboxCrop(song.cover, song.id, song.source) &&
+                            YOUTUBE_LETTERBOX_CROP_STYLE,
+                        ]}
+                        contentFit="cover"
+                      />
+                    </View>
                     <View style={styles.queueMeta}>
                       <Text style={styles.queueTitle} numberOfLines={1}>
                         {song.name}
@@ -435,12 +454,17 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: GLASS_THEME.colors.borderSpecular,
   },
-  nowPlayingCover: {
+  nowPlayingCoverWrapper: {
     width: 50,
     height: 50,
     borderRadius: 8,
     backgroundColor: '#262626',
     marginRight: 12,
+    overflow: 'hidden',
+  },
+  nowPlayingCover: {
+    width: '100%',
+    height: '100%',
   },
   nowPlayingMeta: {
     flex: 1,
@@ -488,12 +512,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
-  queueCover: {
+  queueCoverWrapper: {
     width: 42,
     height: 42,
     borderRadius: 6,
     backgroundColor: '#262626',
     marginRight: 10,
+    overflow: 'hidden',
+  },
+  queueCover: {
+    width: '100%',
+    height: '100%',
   },
   queueMeta: {
     flex: 1,

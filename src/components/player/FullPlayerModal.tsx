@@ -7,14 +7,14 @@ import {
   StyleSheet,
   Dimensions,
   Platform,
-  ToastAndroid,
   Animated,
   PanResponder,
   Easing,
   BackHandler,
   useWindowDimensions,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Image as ExpoImage } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import Slider from '@react-native-community/slider';
 import { Ionicons } from '@expo/vector-icons';
@@ -29,8 +29,8 @@ import { AmbientPlayerBackground, getPaletteForSong } from './AmbientPlayerBackg
 import { getHighResCoverArt } from '@/services/imageUtils';
 import { registerPlayerSheetListeners } from '@/services/playerSheetController';
 import {
-  resolveDirectYouTubeVideoStream,
   resolveDirectYouTubeVideoDetails,
+  getCachedDirectYouTubeVideoDetails,
 } from '@/services/youtubeStreamResolver';
 import { lockPortraitAsync } from '@/services/orientationManager';
 import { GLASS_THEME } from '@/constants/glassTheme';
@@ -135,38 +135,59 @@ export const FullPlayerModal: React.FC = () => {
 
   const [showLyrics, setShowLyrics] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
-  const [showCanvas, setShowCanvas] = useState(false);
-  const [canvasVideoUrl, setCanvasVideoUrl] = useState<string | null>(null);
-  const [videoQualityBadge, setVideoQualityBadge] = useState<string>('1080p');
+  const [canvasVideoUrl, setCanvasVideoUrl] = useState<string | null>(() => {
+    const cached = getCachedDirectYouTubeVideoDetails(currentSong?.id);
+    return cached?.url || null;
+  });
+  const [videoQualityBadge, setVideoQualityBadge] = useState<string>(() => {
+    const cached = getCachedDirectYouTubeVideoDetails(currentSong?.id);
+    return cached?.badge || (__DEV__ ? '720p60' : '1080p');
+  });
+  const [videoResolveFailed, setVideoResolveFailed] = useState<boolean>(false);
+  const [visible, setVisible] = useState(false);
 
-  // Automatically resolve direct YouTube 2K/4K/1080p video stream if playing a YouTube / Opus track
+  // Sync from cache immediately on song change (0ms if pre-resolved)
   useEffect(() => {
+    const cached = getCachedDirectYouTubeVideoDetails(currentSong?.id);
+    setCanvasVideoUrl(cached?.url || null);
+    setVideoQualityBadge(cached?.badge || (__DEV__ ? '720p60' : '1080p'));
+    setVideoResolveFailed(false);
+  }, [currentSong?.id, currentSong?.source]);
+
+  // Resolve direct YouTube video stream when Full Player is visible on an Opus/YouTube track
+  useEffect(() => {
+    if (!visible) return;
     let isMounted = true;
-    setCanvasVideoUrl(null);
-    setVideoQualityBadge('1080p');
-    setShowCanvas(false); // Every song opens as 'Song' filter by default!
 
     const isYouTube = currentSong?.source === 'youtube' || currentSong?.id?.startsWith('yt_');
-    if (isYouTube && currentSong?.id) {
+    if (isYouTube && currentSong?.id && !canvasVideoUrl && !videoResolveFailed) {
       resolveDirectYouTubeVideoDetails(currentSong.id)
         .then((details) => {
-          if (isMounted && details?.url) {
+          if (!isMounted) return;
+          if (details?.url) {
             setCanvasVideoUrl(details.url);
             setVideoQualityBadge(details.badge);
+          } else {
+            setVideoResolveFailed(true);
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (isMounted) setVideoResolveFailed(true);
+        });
     }
 
     return () => {
       isMounted = false;
     };
-  }, [currentSong?.id, currentSong?.source]);
+  }, [visible, currentSong?.id, currentSong?.source, canvasVideoUrl, videoResolveFailed]);
 
   const isLossless = currentSong?.quality === 'Lossless' || currentSong?.source === 'jiosaavn';
-  const hasVideoAvailable = Boolean(canvasVideoUrl);
+  const isYouTubeTrack = Boolean(currentSong?.source === 'youtube' || currentSong?.id?.startsWith('yt_'));
+  const shouldPlayOpusVideo =
+    visible && !showLyrics && !isLossless && isYouTubeTrack && !videoResolveFailed;
 
   const { height: windowHeight } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const { isTablet, isLandscape } = useResponsive();
   const isTabletLandscape = isTablet && isLandscape;
   const screenHeight = windowHeight || height || 800;
@@ -178,13 +199,10 @@ export const FullPlayerModal: React.FC = () => {
   const showLyricsRef = useRef(showLyrics);
   showLyricsRef.current = showLyrics;
 
-  const [visible, setVisible] = useState(false);
-
   const animateOpen = () => {
     isClosingRef.current = false;
     isOpenRef.current = true;
     setVisible(true);
-    setShowCanvas(false); // Every song opens as 'Song' filter by default!
 
     translateY.stopAnimation();
     Animated.spring(translateY, {
@@ -333,6 +351,39 @@ export const FullPlayerModal: React.FC = () => {
   // GPU cycles and generating device heat when the player is collapsed.
   if (!visible && !isClosingRef.current) return null;
 
+  const songMetaRow = (
+    <View style={[styles.metaRow, shouldPlayOpusVideo && styles.metaRowOnVideo]}>
+      <View style={styles.titleWrapper}>
+        <Text style={styles.songTitle} numberOfLines={1}>
+          {currentSong?.name || ''}
+        </Text>
+        <View style={styles.artistSourceRow}>
+          <Text style={styles.artistName} numberOfLines={1}>
+            {currentSong?.artist || ''}
+          </Text>
+          {currentSong?.source && (
+            <SourceBadge
+              source={currentSong.source}
+              quality={currentSong.quality}
+              size="medium"
+            />
+          )}
+        </View>
+      </View>
+
+      <TouchableOpacity
+        onPress={() => currentSong && toggleLike(currentSong.id)}
+        style={styles.likeBtn}
+      >
+        <Ionicons
+          name={liked ? 'heart' : 'heart-outline'}
+          size={26}
+          color={liked ? '#FF2D55' : 'rgba(255, 255, 255, 0.75)'}
+        />
+      </TouchableOpacity>
+    </View>
+  );
+
   return (
     <Modal
       visible={visible}
@@ -385,9 +436,25 @@ export const FullPlayerModal: React.FC = () => {
           isPlaying={isPlaying}
           isVisible={visible}
         >
-          <SafeAreaView style={[styles.safeArea, isTablet && { maxWidth: isTabletLandscape ? 1160 : 620, alignSelf: 'center', width: '100%' }]}>
-            <View>
-              {/* Top Swipe Handle (Tappable & Swipable) */}
+          <SafeAreaView
+            edges={['bottom']}
+            style={[
+              styles.safeArea,
+              isTablet && { maxWidth: isTabletLandscape ? 1160 : 620, alignSelf: 'center', width: '100%' },
+            ]}
+          >
+            {/* Floating Top Header Overlay */}
+            <View
+              style={[styles.topOverlay, { paddingTop: Math.max(insets.top, 8) }]}
+              pointerEvents="box-none"
+            >
+              {shouldPlayOpusVideo && (
+                <LinearGradient
+                  colors={['rgba(0, 0, 0, 0.58)', 'transparent']}
+                  style={styles.topScrim}
+                  pointerEvents="none"
+                />
+              )}
               <TouchableOpacity
                 style={styles.dragHandleContainer}
                 activeOpacity={0.7}
@@ -396,73 +463,25 @@ export const FullPlayerModal: React.FC = () => {
                 <View style={styles.dragHandlePill} />
               </TouchableOpacity>
 
-              {/* Top Navigation Bar */}
-              <View style={styles.topBar}>
+              <View style={styles.topBar} pointerEvents="box-none">
                 <TouchableOpacity onPress={collapseToMiniPlayer} style={styles.topIconBtn}>
                   <Ionicons name="chevron-down" size={28} color="#ffffff" />
                 </TouchableOpacity>
-
-                {/* Song & Video filter switch shown by default for all tracks */}
-                <View style={styles.segmentedToggleContainer}>
-                  <TouchableOpacity
-                    style={[
-                      styles.segmentedOption,
-                      !showCanvas && styles.segmentedOptionActive,
-                    ]}
-                    onPress={() => setShowCanvas(false)}
-                    activeOpacity={0.8}
-                  >
-                    <Text
-                      style={[
-                        styles.segmentedText,
-                        !showCanvas && styles.segmentedTextActive,
-                      ]}
-                    >
-                      Song
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[
-                      styles.segmentedOption,
-                      showCanvas && styles.segmentedOptionActive,
-                      (isLossless || !hasVideoAvailable) && styles.segmentedOptionDisabled,
-                    ]}
-                    onPress={() => {
-                      if (isLossless || !hasVideoAvailable) {
-                        if (Platform.OS === 'android') {
-                          ToastAndroid.show(
-                            isLossless
-                              ? 'Video not available for Lossless songs'
-                              : 'Video is not available for this track',
-                            ToastAndroid.SHORT
-                          );
-                        }
-                        return;
-                      }
-                      setShowCanvas(true);
-                      if (showLyrics) setShowLyrics(false);
-                    }}
-                    activeOpacity={isLossless || !hasVideoAvailable ? 0.9 : 0.8}
-                  >
-                    <Text
-                      style={[
-                        styles.segmentedText,
-                        showCanvas && styles.segmentedTextActive,
-                        (isLossless || !hasVideoAvailable) && styles.segmentedTextDisabled,
-                      ]}
-                    >
-                      Video
-                    </Text>
-                  </TouchableOpacity>
-                </View>
 
                 <View style={styles.topRightActions} />
               </View>
             </View>
 
-            {/* Center Main: 3D Deck Carousel OR Synced Lyrics View OR Video Canvas */}
-            <View style={styles.centerContainer}>
+            {/* Center Main: Full-bleed Opus Video OR 3D Deck Carousel OR Synced Lyrics View */}
+            <View
+              style={[
+                styles.centerContainer,
+                !shouldPlayOpusVideo && {
+                  paddingTop: Math.max(insets.top, 8) + 64,
+                  paddingHorizontal: 20,
+                },
+              ]}
+            >
               {showLyrics ? (
                 <LyricsView />
               ) : (
@@ -471,9 +490,9 @@ export const FullPlayerModal: React.FC = () => {
                     <View
                       style={[
                         styles.deckCarouselWrapper,
-                        showCanvas && styles.deckCarouselHidden,
+                        shouldPlayOpusVideo && styles.deckCarouselHidden,
                       ]}
-                      pointerEvents={showCanvas ? 'none' : 'auto'}
+                      pointerEvents={shouldPlayOpusVideo ? 'none' : 'auto'}
                     >
                       <Deck3DCarousel
                         currentSong={currentSong}
@@ -484,58 +503,48 @@ export const FullPlayerModal: React.FC = () => {
                     </View>
                   )}
 
-                  {/* Keep Canvas mounted to preserve player state and instant time sync */}
-                  {!!canvasVideoUrl && (
-                    <View
-                      style={[
-                        styles.canvasWrapper,
-                        !showCanvas && styles.canvasHidden,
-                      ]}
-                      pointerEvents={showCanvas ? 'auto' : 'none'}
-                    >
-                      <VideoCanvasView
-                        videoUrl={canvasVideoUrl}
-                        isPlaying={isPlaying}
-                        isVisible={showCanvas}
-                        qualityBadge={videoQualityBadge}
-                      />
+                  {/* Full-bleed edge-to-edge Opus video (with seamless full-bleed cover backdrop while resolving) */}
+                  {shouldPlayOpusVideo && (
+                    <View style={styles.canvasWrapper} pointerEvents="auto">
+                      {canvasVideoUrl ? (
+                        <VideoCanvasView
+                          videoUrl={canvasVideoUrl}
+                          isPlaying={isPlaying}
+                          isVisible={shouldPlayOpusVideo}
+                          qualityBadge={videoQualityBadge}
+                          width="100%"
+                          height="100%"
+                          borderRadius={0}
+                        />
+                      ) : currentSong ? (
+                        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+                          <ExpoImage
+                            source={{ uri: getHighResCoverArt(currentSong.cover, currentSong.id) }}
+                            style={StyleSheet.absoluteFill}
+                            contentFit="cover"
+                            cachePolicy="memory-disk"
+                          />
+                          <LinearGradient
+                            colors={['transparent', 'rgba(5, 5, 8, 0.50)', 'rgba(5, 5, 8, 0.90)', '#050508']}
+                            locations={[0, 0.42, 0.80, 1]}
+                            style={StyleSheet.absoluteFill}
+                          />
+                        </View>
+                      ) : null}
+                    </View>
+                  )}
+
+                  {shouldPlayOpusVideo && (
+                    <View style={styles.metaOverlayOnVideo} pointerEvents="box-none">
+                      {songMetaRow}
                     </View>
                   )}
                 </View>
               )}
             </View>
 
-            {/* Song Metadata Row */}
-            <View style={styles.metaRow}>
-              <View style={styles.titleWrapper}>
-                <Text style={styles.songTitle} numberOfLines={1}>
-                  {currentSong?.name || ''}
-                </Text>
-                <View style={styles.artistSourceRow}>
-                  <Text style={styles.artistName} numberOfLines={1}>
-                    {currentSong?.artist || ''}
-                  </Text>
-                  {currentSong?.source && (
-                    <SourceBadge
-                      source={currentSong.source}
-                      quality={currentSong.quality}
-                      size="medium"
-                    />
-                  )}
-                </View>
-              </View>
-
-              <TouchableOpacity
-                onPress={() => currentSong && toggleLike(currentSong.id)}
-                style={styles.likeBtn}
-              >
-                <Ionicons
-                  name={liked ? 'heart' : 'heart-outline'}
-                  size={26}
-                  color={liked ? '#FF2D55' : 'rgba(255, 255, 255, 0.75)'}
-                />
-              </TouchableOpacity>
-            </View>
+            <View style={[styles.bottomControlsSection, shouldPlayOpusVideo && styles.bottomControlsSeamless]}>
+            {!shouldPlayOpusVideo && songMetaRow}
 
             {/* Scrubber Progress Slider */}
             <PlayerScrubber primaryColor={palette.primary} seekTo={seekTo} />
@@ -610,7 +619,6 @@ export const FullPlayerModal: React.FC = () => {
                 ]}
                 onPress={() => {
                   setShowLyrics((prev) => !prev);
-                  if (showCanvas) setShowCanvas(false);
                 }}
                 activeOpacity={0.8}
               >
@@ -648,6 +656,7 @@ export const FullPlayerModal: React.FC = () => {
                 marginTop: 8,
               }}
             />
+            </View>
           </SafeAreaView>
         </AmbientPlayerBackground>
 
@@ -701,9 +710,41 @@ const styles = StyleSheet.create({
   },
   safeArea: {
     flex: 1,
-    paddingHorizontal: 20,
     justifyContent: 'space-between',
     paddingBottom: Platform.OS === 'ios' ? 20 : 16,
+  },
+  topOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 30,
+    paddingHorizontal: 20,
+  },
+  topScrim: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 110,
+  },
+  bottomControlsSection: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+  },
+  bottomControlsSeamless: {
+    backgroundColor: '#050508',
+    paddingTop: 4,
+  },
+  metaOverlayOnVideo: {
+    position: 'absolute',
+    left: 20,
+    right: 20,
+    bottom: 16,
+    zIndex: 25,
+  },
+  metaRowOnVideo: {
+    marginBottom: 0,
   },
   topBar: {
     flexDirection: 'row',
@@ -790,12 +831,13 @@ const styles = StyleSheet.create({
   },
   centerContainer: {
     flex: 1,
+    width: '100%',
     justifyContent: 'center',
     alignItems: 'center',
-    marginVertical: 12,
   },
   deckOrCanvasContainer: {
     width: '100%',
+    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
@@ -809,6 +851,10 @@ const styles = StyleSheet.create({
   },
   canvasWrapper: {
     position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 10,

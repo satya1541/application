@@ -33,6 +33,10 @@ import {
 import { Song } from '@/types/music';
 import { ChartPlatformLogo } from './ChartPlatformLogo';
 import { prewarmChartSongs } from '@/services/audioStreamResolver';
+import {
+  needsYouTubeLetterboxCrop,
+  YOUTUBE_LETTERBOX_CROP_STYLE,
+} from '@/services/imageUtils';
 
 interface ChartDetailModalProps {
   visible: boolean;
@@ -141,7 +145,10 @@ export const ChartDetailModal: React.FC<ChartDetailModalProps> = ({
       <View style={styles.artContainer}>
         <ExpoImage
           source={{ uri: coverUrl }}
-          style={styles.coverArt}
+          style={[
+            styles.coverArt,
+            needsYouTubeLetterboxCrop(coverUrl) && YOUTUBE_LETTERBOX_CROP_STYLE,
+          ]}
           contentFit="cover"
           transition={250}
           cachePolicy="memory-disk"

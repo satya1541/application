@@ -112,3 +112,41 @@ export function isYouTubeCover(url?: string, songId?: string, source?: string): 
     url.includes('/hq720.jpg')
   );
 }
+
+/**
+ * Shared scale style to crop out baked-in 4:3 black letterbox bars from YouTube thumbnails
+ * (hqdefault.jpg / sddefault.jpg / default.jpg) inside square or portrait containers.
+ */
+export const YOUTUBE_LETTERBOX_CROP_STYLE = {
+  transform: [{ scale: 1.35 }],
+} as const;
+
+/**
+ * Detects whether a thumbnail URL has YouTube's 4:3 baked-in black letterbox bars
+ * so square/portrait cards can apply YOUTUBE_LETTERBOX_CROP_STYLE without over-zooming
+ * native 16:9 (maxresdefault / hq720) or square 1:1 covers.
+ */
+export function needsYouTubeLetterboxCrop(url?: string, songId?: string, source?: string): boolean {
+  if (source === 'jiosaavn') return false;
+  if (url && url.includes('saavncdn.com')) return false;
+
+  if (!url) {
+    return source === 'youtube' || Boolean(songId && songId.startsWith('yt_'));
+  }
+
+  if (
+    url.includes('/maxresdefault.jpg') ||
+    url.includes('/hq720.jpg') ||
+    url.includes('/s_p/') ||
+    url.includes('googleusercontent.com')
+  ) {
+    return false;
+  }
+
+  return (
+    url.includes('/hqdefault.jpg') ||
+    url.includes('/sddefault.jpg') ||
+    url.includes('/default.jpg') ||
+    (url.includes('ytimg.com') && !url.includes('/mqdefault.jpg'))
+  );
+}

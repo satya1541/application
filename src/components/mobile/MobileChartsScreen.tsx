@@ -33,6 +33,10 @@ import {
 } from '@/services/chartsApi';
 import { Song } from '@/types/music';
 import { ChartDetailModal } from './charts/ChartDetailModal';
+import {
+  needsYouTubeLetterboxCrop,
+  YOUTUBE_LETTERBOX_CROP_STYLE,
+} from '@/services/imageUtils';
 import { ChartPlatformLogo } from './charts/ChartPlatformLogo';
 import { prewarmChartSongs } from '@/services/audioStreamResolver';
 
@@ -116,7 +120,10 @@ const DirectPlatformHeader = React.memo<DirectPlatformHeaderProps>(
             <View style={styles.directArtworkWrapper}>
               <ExpoImage
                 source={{ uri: coverUrl }}
-                style={styles.directArtwork}
+                style={[
+                  styles.directArtwork,
+                  needsYouTubeLetterboxCrop(coverUrl) && YOUTUBE_LETTERBOX_CROP_STYLE,
+                ]}
                 contentFit="cover"
                 cachePolicy="memory-disk"
                 priority="high"
@@ -636,7 +643,10 @@ export const MobileChartsScreen: React.FC<MobileChartsScreenProps> = () => {
                     >
                       <ExpoImage
                         source={{ uri: heroCover }}
-                        style={StyleSheet.absoluteFill}
+                        style={[
+                          StyleSheet.absoluteFill,
+                          needsYouTubeLetterboxCrop(heroCover) && YOUTUBE_LETTERBOX_CROP_STYLE,
+                        ]}
                         contentFit="cover"
                         transition={200}
                         cachePolicy="memory-disk"
@@ -725,7 +735,10 @@ export const MobileChartsScreen: React.FC<MobileChartsScreenProps> = () => {
                       >
                         <ExpoImage
                           source={{ uri: cityCover }}
-                          style={StyleSheet.absoluteFill}
+                          style={[
+                            StyleSheet.absoluteFill,
+                            needsYouTubeLetterboxCrop(cityCover) && YOUTUBE_LETTERBOX_CROP_STYLE,
+                          ]}
                           contentFit="cover"
                           transition={150}
                           cachePolicy="memory-disk"
@@ -803,7 +816,10 @@ export const MobileChartsScreen: React.FC<MobileChartsScreenProps> = () => {
                       >
                         <ExpoImage
                           source={{ uri: itemCover }}
-                          style={StyleSheet.absoluteFill}
+                          style={[
+                            StyleSheet.absoluteFill,
+                            needsYouTubeLetterboxCrop(itemCover) && YOUTUBE_LETTERBOX_CROP_STYLE,
+                          ]}
                           contentFit="cover"
                           transition={150}
                           cachePolicy="memory-disk"
@@ -878,7 +894,10 @@ export const MobileChartsScreen: React.FC<MobileChartsScreenProps> = () => {
                         >
                           <ExpoImage
                             source={{ uri: itemCover }}
-                            style={StyleSheet.absoluteFill}
+                            style={[
+                              StyleSheet.absoluteFill,
+                              needsYouTubeLetterboxCrop(itemCover) && YOUTUBE_LETTERBOX_CROP_STYLE,
+                            ]}
                             contentFit="cover"
                             transition={150}
                             cachePolicy="memory-disk"
@@ -940,7 +959,10 @@ export const MobileChartsScreen: React.FC<MobileChartsScreenProps> = () => {
                     >
                       <ExpoImage
                         source={{ uri: itemCover }}
-                        style={StyleSheet.absoluteFill}
+                        style={[
+                          StyleSheet.absoluteFill,
+                          needsYouTubeLetterboxCrop(itemCover) && YOUTUBE_LETTERBOX_CROP_STYLE,
+                        ]}
                         contentFit="cover"
                         transition={150}
                         cachePolicy="memory-disk"

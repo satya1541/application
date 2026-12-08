@@ -16,6 +16,10 @@ import { CanonicalAlbum, CanonicalArtist, AudioSourcePlatform } from '@/types/ex
 import { SourceBadge } from '../common/SourceBadge';
 import { SongActionController } from '@/services/songActionController';
 import { useAppTheme } from '@/contexts/ThemeContext';
+import {
+  needsYouTubeLetterboxCrop,
+  YOUTUBE_LETTERBOX_CROP_STYLE,
+} from '@/services/imageUtils';
 
 
 const CARD_WIDTH_SONG = 148;
@@ -191,7 +195,12 @@ const CoverflowCard = memo<CoverflowCardProps>(
           <View style={[styles.imageWrapper, isArtist && styles.artistImageWrapper]}>
             <ExpoImage
               source={{ uri: imageUri }}
-              style={[styles.image, isArtist && styles.artistImage]}
+              style={[
+                styles.image,
+                isArtist && styles.artistImage,
+                needsYouTubeLetterboxCrop(imageUri, item.id, (item as any).source) &&
+                  YOUTUBE_LETTERBOX_CROP_STYLE,
+              ]}
               contentFit="cover"
               transition={80}
               cachePolicy="memory-disk"

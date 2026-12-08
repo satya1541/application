@@ -1,6 +1,17 @@
 import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
-import { View, StyleSheet, Dimensions, ActivityIndicator, Text, TouchableOpacity, Platform } from 'react-native';
+import {
+  View,
+  StyleSheet,
+  Dimensions,
+  ActivityIndicator,
+  Text,
+  TouchableOpacity,
+  Platform,
+  AppState,
+  type DimensionValue,
+} from 'react-native';
 import { useVideoPlayer, VideoView } from 'expo-video';
+import { LinearGradient } from 'expo-linear-gradient';
 import { MaterialIcons } from '@expo/vector-icons';
 import {
   getExactAudioCurrentTime,
@@ -18,8 +29,8 @@ interface VideoCanvasViewProps {
   isPlaying: boolean;
   isVisible?: boolean;
   qualityBadge?: string;
-  width?: number;
-  height?: number;
+  width?: DimensionValue;
+  height?: DimensionValue;
   borderRadius?: number;
 }
 
@@ -36,12 +47,21 @@ export const VideoCanvasView: React.FC<VideoCanvasViewProps> = React.memo(({
   borderRadius = 24,
 }) => {
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  const [isAppActive, setIsAppActive] = useState<boolean>(AppState.currentState === 'active');
+  const isCanvasActive = isVisible && isAppActive;
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      setIsAppActive(nextState === 'active');
+    });
+    return () => sub.remove();
+  }, []);
 
   // Stable references for timer callbacks and native listeners
   const isPlayingRef = useRef<boolean>(isPlaying);
   isPlayingRef.current = isPlaying;
-  const isVisibleRef = useRef<boolean>(isVisible);
-  isVisibleRef.current = isVisible;
+  const isVisibleRef = useRef<boolean>(isCanvasActive);
+  isVisibleRef.current = isCanvasActive;
 
   // Track seeking state and seek timestamps
   const isSeekingRef = useRef<boolean>(false);
@@ -108,8 +128,8 @@ export const VideoCanvasView: React.FC<VideoCanvasViewProps> = React.memo(({
     } catch {}
     try {
       p.bufferOptions = {
-        preferredForwardBufferDuration: 45,
-        minBufferForPlayback: 1.5,
+        preferredForwardBufferDuration: 20,
+        minBufferForPlayback: 0.25,
         prioritizeTimeOverSizeThreshold: false,
         maxBufferBytes: 35 * 1024 * 1024,
       };
@@ -128,7 +148,7 @@ export const VideoCanvasView: React.FC<VideoCanvasViewProps> = React.memo(({
 
   // When returning from fullscreen to normal card player, re-sync time and ensure playback resumes
   useEffect(() => {
-    if (cardRemountKey === 0 || !player || !isVisible) return;
+    if (cardRemountKey === 0 || !player || !isCanvasActive) return;
     const timer = setTimeout(() => {
       try {
         const audioTime = getExactAudioCurrentTime();
@@ -197,12 +217,11 @@ export const VideoCanvasView: React.FC<VideoCanvasViewProps> = React.memo(({
     };
   }, [player]);
 
-  // 3. Handle visibility transitions ("Song" <-> "Video")
-  // When user switches from Song to Video, snap video currentTime to the exact audio time immediately
+  // 3. Handle visibility & foreground transitions
   useEffect(() => {
     if (!player) return;
 
-    if (isVisible) {
+    if (isCanvasActive) {
       const audioTime = getExactAudioCurrentTime();
       try {
         if (audioTime > 0) {
@@ -216,16 +235,15 @@ export const VideoCanvasView: React.FC<VideoCanvasViewProps> = React.memo(({
         } catch {}
       }
     } else {
-      // In Song mode, pause to save battery and network bandwidth
       try {
         player.pause();
       } catch {}
     }
-  }, [isVisible, player]);
+  }, [isCanvasActive, player]);
 
   // 4. Keep play/pause strictly in sync with song state
   useEffect(() => {
-    if (!player || !isVisible) return;
+    if (!player || !isCanvasActive) return;
     if (isPlaying) {
       const audioTime = getExactAudioCurrentTime();
       if (Math.abs(player.currentTime - audioTime) > 0.8) {
@@ -241,14 +259,14 @@ export const VideoCanvasView: React.FC<VideoCanvasViewProps> = React.memo(({
         player.pause();
       } catch {}
     }
-  }, [isPlaying, player, isVisible]);
+  }, [isPlaying, player, isCanvasActive]);
 
-  // 5. High-Frequency Micro-Sync Engine (Runs every 200ms when playing & visible):
+  // 5. High-Frequency Micro-Sync Engine (Runs every 200ms when playing, visible & active):
   // Measures drift against the real, high-resolution audio position.
   // Because video is muted, we can dynamically vary playback speed (0.7x to 1.35x)
   // to seamlessly eliminate any buffer delays after seeking without re-buffering!
   useEffect(() => {
-    if (!player || !isVisible || !isPlaying) return;
+    if (!player || !isCanvasActive || !isPlaying) return;
 
     const syncInterval = setInterval(() => {
       // Allow decoder to settle right after an active seek command
@@ -319,35 +337,51 @@ export const VideoCanvasView: React.FC<VideoCanvasViewProps> = React.memo(({
     return () => {
       clearInterval(syncInterval);
     };
-  }, [player, isVisible, isPlaying]);
+  }, [player, isCanvasActive, isPlaying]);
+
+  const isFullBleed = borderRadius === 0;
 
   return (
     <View
       style={[
         styles.container,
+        isFullBleed && styles.fullBleedContainer,
         { width, height, borderRadius },
       ]}
-      pointerEvents={isVisible ? 'auto' : 'none'}
+      pointerEvents={isVisible ? 'box-none' : 'none'}
     >
-      {/* Card VideoView: unmounted while in fullscreen so it cleanly remounts & re-attaches surface on return */}
+      {/* Card VideoView: unmounted while in fullscreen and pointerEvents="none" so parent swipe-down passes through */}
       {!isFullscreen && (
-        <VideoView
-          key={`card-video-${cardRemountKey}`}
-          style={StyleSheet.absoluteFill}
-          player={player}
-          contentFit="cover"
-          nativeControls={false}
-          surfaceType={Platform.OS === 'android' ? 'textureView' : undefined}
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+          <VideoView
+            key={`card-video-${cardRemountKey}`}
+            style={StyleSheet.absoluteFill}
+            player={player}
+            contentFit="cover"
+            nativeControls={false}
+            surfaceType={Platform.OS === 'android' ? 'textureView' : undefined}
+          />
+        </View>
+      )}
+      {isFullBleed && (
+        <LinearGradient
+          colors={['transparent', 'rgba(5, 5, 8, 0.50)', 'rgba(5, 5, 8, 0.90)', '#050508']}
+          locations={[0, 0.42, 0.80, 1]}
+          style={styles.bottomScrim}
+          pointerEvents="none"
         />
       )}
       {/* Only show initial loading spinner before first frame renders */}
       {!hasLoadedOnce && isVisible && (
-        <View style={styles.bufferingOverlay}>
+        <View style={styles.bufferingOverlay} pointerEvents="none">
           <ActivityIndicator size="small" color="#ffffff" />
         </View>
       )}
       {/* Bottom info & actions row */}
-      <View style={styles.bottomRow}>
+      <View
+        style={[styles.bottomRow, isFullBleed && styles.bottomRowFullBleed]}
+        pointerEvents="box-none"
+      >
         <View style={styles.canvasBadge}>
           <Text style={styles.canvasBadgeText}>{qualityBadge || 'VIDEO'}</Text>
         </View>
@@ -388,6 +422,20 @@ const styles = StyleSheet.create({
     shadowRadius: 24,
     elevation: 20,
   },
+  fullBleedContainer: {
+    backgroundColor: '#000000',
+    borderWidth: 0,
+    shadowOpacity: 0,
+    shadowRadius: 0,
+    elevation: 0,
+  },
+  bottomScrim: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 210,
+  },
   bufferingOverlay: {
     ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(0, 0, 0, 0.45)',
@@ -402,6 +450,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+  },
+  bottomRowFullBleed: {
+    bottom: 92,
+    left: 20,
+    right: 20,
   },
   canvasBadge: {
     backgroundColor: 'rgba(18, 22, 30, 0.78)',

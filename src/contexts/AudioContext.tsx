@@ -12,6 +12,7 @@ import { SafeStorage } from '@/services/storage';
 import { Song, RepeatMode, AudioAcousticProfile } from '@/types/music';
 import { INITIAL_SONGS, ACOUSTIC_PROFILES } from '@/services/musicCatalog';
 import { resolveStreamUrl, resolveFallbackStreamUrl, prewarmUpcomingQueue } from '@/services/audioStreamResolver';
+import { resolveDirectYouTubeVideoDetails } from '@/services/youtubeStreamResolver';
 import {
   triggerOpenFullPlayer,
   triggerCloseFullPlayer,
@@ -1326,6 +1327,11 @@ export const AudioProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       // Stop current playback immediately to prevent overlap during URL resolution
       if (playerRef.current) {
         try { playerRef.current.pause(); } catch { }
+      }
+
+      // Pre-resolve YouTube video canvas in parallel with audio so FullPlayerModal opens with 0ms video delay
+      if (song.source === 'youtube' || song.id?.startsWith('yt_')) {
+        resolveDirectYouTubeVideoDetails(song.id).catch(() => {});
       }
 
       // Cancel any in-progress crossfade interval

@@ -5,10 +5,10 @@
 export const APP_CONFIG = {
   name: 'Shorty',
   baseVersion: '10.0',
-  otaVersion: '10.0.3',
-  releaseTag: 'v10.0.3',
+  otaVersion: '10.0.6',
+  releaseTag: 'v10.0.6',
   releaseName:
-    'Shorty 10.0.3 (Preview): Hotfix crash when opening Profile & Settings modal',
-  releaseDate: '2026-12-01',
+    'Shorty 10.0.6 (Preview): Full-bleed card thumbnail crop, instant Opus video startup, and 720p60 dev mode',
+  releaseDate: '2026-12-08',
   channel: 'preview',
 };

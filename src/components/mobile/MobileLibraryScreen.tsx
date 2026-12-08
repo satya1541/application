@@ -21,6 +21,10 @@ import { useAudio } from '@/contexts/AudioContext';
 import { useAppTheme } from '@/contexts/ThemeContext';
 import { GLASS_THEME } from '@/constants/glassTheme';
 import { useResponsive } from '@/hooks/useResponsive';
+import {
+  needsYouTubeLetterboxCrop,
+  YOUTUBE_LETTERBOX_CROP_STYLE,
+} from '@/services/imageUtils';
 
 import {
   getCachedDynamicPlaylists,
@@ -684,7 +688,10 @@ const PlaylistGridCard: React.FC<PlaylistGridCardProps> = React.memo(
         <View style={[styles.thumbnailWrapper, { height: cardWidth }]}>
           <ExpoImage
             source={{ uri: imageSource }}
-            style={styles.thumbnail}
+            style={[
+              styles.thumbnail,
+              needsYouTubeLetterboxCrop(imageSource) && YOUTUBE_LETTERBOX_CROP_STYLE,
+            ]}
             contentFit="cover"
             transition={150}
             cachePolicy="memory-disk"

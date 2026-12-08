@@ -19,6 +19,10 @@ import { UserPlaylistModal } from '../profile/UserPlaylistModal';
 import { TrackDetailModal } from './TrackDetailModal';
 import { GLASS_THEME } from '@/constants/glassTheme';
 import { useResponsive } from '@/hooks/useResponsive';
+import {
+  needsYouTubeLetterboxCrop,
+  YOUTUBE_LETTERBOX_CROP_STYLE,
+} from '@/services/imageUtils';
 
 interface QuickAccessGridProps {
   songs?: Song[];
@@ -283,11 +287,17 @@ export const QuickAccessGrid: React.FC<QuickAccessGridProps> = React.memo(({ son
                     <Ionicons name="heart" size={20} color="#FFFFFF" />
                   </LinearGradient>
                 ) : tile.coverUri ? (
-                  <Image
-                    source={{ uri: tile.coverUri }}
-                    style={styles.image}
-                    resizeMode="cover"
-                  />
+                  <View style={styles.imageWrapper}>
+                    <Image
+                      source={{ uri: tile.coverUri }}
+                      style={[
+                        styles.image,
+                        needsYouTubeLetterboxCrop(tile.coverUri, tile.song?.id, tile.song?.source) &&
+                          YOUTUBE_LETTERBOX_CROP_STYLE,
+                      ]}
+                      resizeMode="cover"
+                    />
+                  </View>
                 ) : (
                   <View style={[styles.image, styles.fallbackImage]}>
                     <Ionicons name="musical-notes" size={18} color="rgba(255,255,255,0.4)" />
@@ -374,12 +384,17 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginLeft: 8,
   },
-  image: {
+  imageWrapper: {
     width: 46,
     height: 46,
     borderRadius: 9,
     marginLeft: 8,
+    overflow: 'hidden',
     backgroundColor: '#1E293B',
+  },
+  image: {
+    width: '100%',
+    height: '100%',
   },
   fallbackImage: {
     alignItems: 'center',

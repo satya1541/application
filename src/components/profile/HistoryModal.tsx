@@ -26,7 +26,11 @@ import {
   HistoryEntry,
   GroupedHistory,
 } from '@/services/historyService';
-import { getSafeCoverArt } from '@/services/imageUtils';
+import {
+  getSafeCoverArt,
+  needsYouTubeLetterboxCrop,
+  YOUTUBE_LETTERBOX_CROP_STYLE,
+} from '@/services/imageUtils';
 import { SongActionController } from '@/services/songActionController';
 import { MiniPlayer } from '../player/MiniPlayer';
 
@@ -100,12 +104,18 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({ visible, onClose }) 
         onPress={() => handlePlaySong(entry.song)}
         activeOpacity={0.7}
       >
-        <ExpoImage
-          source={{ uri: coverUri }}
-          style={styles.artwork}
-          contentFit="cover"
-          transition={100}
-        />
+        <View style={styles.artworkWrapper}>
+          <ExpoImage
+            source={{ uri: coverUri }}
+            style={[
+              styles.artwork,
+              needsYouTubeLetterboxCrop(coverUri, entry.song.id, entry.song.source) &&
+                YOUTUBE_LETTERBOX_CROP_STYLE,
+            ]}
+            contentFit="cover"
+            transition={100}
+          />
+        </View>
 
         <View style={styles.metaCol}>
           <Text style={[styles.title, isCurrent && styles.activeTitle]} numberOfLines={1}>
@@ -341,12 +351,17 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 255, 255, 0.12)',
     borderColor: 'rgba(255, 255, 255, 0.25)',
   },
-  artwork: {
+  artworkWrapper: {
     width: 44,
     height: 44,
     borderRadius: 10,
     backgroundColor: '#262626',
     marginRight: 12,
+    overflow: 'hidden',
+  },
+  artwork: {
+    width: '100%',
+    height: '100%',
   },
   metaCol: {
     flex: 1,

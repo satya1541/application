@@ -19,6 +19,10 @@ import { INITIAL_SONGS } from '@/services/musicCatalog';
 import { TrackDetailModal } from './TrackDetailModal';
 import { SourceBadge } from '../common/SourceBadge';
 import { GLASS_THEME } from '@/constants/glassTheme';
+import {
+  needsYouTubeLetterboxCrop,
+  YOUTUBE_LETTERBOX_CROP_STYLE,
+} from '@/services/imageUtils';
 
 interface SpotlightHeroCardProps {
   songs?: Song[];
@@ -156,7 +160,11 @@ export const SpotlightHeroCard: React.FC<SpotlightHeroCardProps> = React.memo(({
             <View style={[styles.artworkWrapper, isTablet && styles.artworkWrapperTablet]}>
               <ExpoImage
                 source={{ uri: coverUrl }}
-                style={styles.artwork}
+                style={[
+                  styles.artwork,
+                  needsYouTubeLetterboxCrop(coverUrl, heroSong?.id, heroSong?.source) &&
+                    YOUTUBE_LETTERBOX_CROP_STYLE,
+                ]}
                 contentFit="cover"
                 transition={200}
                 cachePolicy="memory-disk"

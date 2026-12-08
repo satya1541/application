@@ -19,7 +19,11 @@ import { Song } from '@/types/music';
 import { GLASS_THEME } from '@/constants/glassTheme';
 import { useAudio } from '@/contexts/AudioContext';
 import { SongActionController } from '@/services/songActionController';
-import { getSafeCoverArt } from '@/services/imageUtils';
+import {
+  getSafeCoverArt,
+  needsYouTubeLetterboxCrop,
+  YOUTUBE_LETTERBOX_CROP_STYLE,
+} from '@/services/imageUtils';
 import {
   getUserPlaylists,
   createPlaylist,
@@ -155,12 +159,18 @@ export const SongActionMenu: React.FC = () => {
 
           {/* Song Summary Row */}
           <View style={styles.songHeader}>
-            <ExpoImage
-              source={{ uri: coverUri }}
-              style={styles.songCover}
-              contentFit="cover"
-              transition={100}
-            />
+            <View style={styles.songCoverWrapper}>
+              <ExpoImage
+                source={{ uri: coverUri }}
+                style={[
+                  styles.songCover,
+                  needsYouTubeLetterboxCrop(coverUri, selectedSong.id, selectedSong.source) &&
+                    YOUTUBE_LETTERBOX_CROP_STYLE,
+                ]}
+                contentFit="cover"
+                transition={100}
+              />
+            </View>
             <View style={styles.songMeta}>
               <Text style={styles.songTitle} numberOfLines={1}>
                 {selectedSong.name}
@@ -390,12 +400,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 8,
   },
-  songCover: {
+  songCoverWrapper: {
     width: 52,
     height: 52,
     borderRadius: 8,
     backgroundColor: '#262626',
     marginRight: 14,
+    overflow: 'hidden',
+  },
+  songCover: {
+    width: '100%',
+    height: '100%',
   },
   songMeta: {
     flex: 1,

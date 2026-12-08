@@ -24,7 +24,11 @@ import {
   UserPlaylist,
 } from '@/services/userPlaylistService';
 import { getListeningHistory, HistoryEntry } from '@/services/historyService';
-import { getSafeCoverArt } from '@/services/imageUtils';
+import {
+  getSafeCoverArt,
+  needsYouTubeLetterboxCrop,
+  YOUTUBE_LETTERBOX_CROP_STYLE,
+} from '@/services/imageUtils';
 import { SongActionController } from '@/services/songActionController';
 import { LikedSongsModal } from '../profile/LikedSongsModal';
 import { UserPlaylistModal } from '../profile/UserPlaylistModal';
@@ -356,7 +360,14 @@ export const MyLibScreen: React.FC<MyLibScreenProps> = ({
                   >
                     <View style={styles.playlistTileCoverWrapper}>
                       {cover ? (
-                        <ExpoImage source={{ uri: cover }} style={styles.playlistTileCover} contentFit="cover" />
+                        <ExpoImage
+                          source={{ uri: cover }}
+                          style={[
+                            styles.playlistTileCover,
+                            needsYouTubeLetterboxCrop(cover) && YOUTUBE_LETTERBOX_CROP_STYLE,
+                          ]}
+                          contentFit="cover"
+                        />
                       ) : (
                         <LinearGradient
                           colors={['#2A2A2A', '#1C1C1C']}
@@ -404,11 +415,17 @@ export const MyLibScreen: React.FC<MyLibScreenProps> = ({
                   onLongPress={() => SongActionController.open(item.song)}
                   activeOpacity={0.7}
                 >
-                  <ExpoImage
-                    source={{ uri: getSafeCoverArt(item.song.cover, item.song.id) }}
-                    style={styles.recentCover}
-                    contentFit="cover"
-                  />
+                  <View style={styles.recentCoverWrapper}>
+                    <ExpoImage
+                      source={{ uri: getSafeCoverArt(item.song.cover, item.song.id) }}
+                      style={[
+                        styles.recentCover,
+                        needsYouTubeLetterboxCrop(item.song.cover, item.song.id, item.song.source) &&
+                          YOUTUBE_LETTERBOX_CROP_STYLE,
+                      ]}
+                      contentFit="cover"
+                    />
+                  </View>
                   <View style={styles.recentMeta}>
                     <Text style={styles.recentTitle} numberOfLines={1}>
                       {item.song.name}
@@ -854,12 +871,17 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#242424',
   },
-  recentCover: {
+  recentCoverWrapper: {
     width: 42,
     height: 42,
     borderRadius: 6,
     backgroundColor: '#262626',
     marginRight: 10,
+    overflow: 'hidden',
+  },
+  recentCover: {
+    width: '100%',
+    height: '100%',
   },
   recentMeta: {
     flex: 1,

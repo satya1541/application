@@ -26,6 +26,10 @@ import { resolveLivePlaylistCover } from '@/services/youtubePlaylistsCatalog';
 import { Song } from '@/types/music';
 import { GLASS_THEME } from '@/constants/glassTheme';
 import { useResponsive } from '@/hooks/useResponsive';
+import {
+  needsYouTubeLetterboxCrop,
+  YOUTUBE_LETTERBOX_CROP_STYLE,
+} from '@/services/imageUtils';
 
 interface YouTubePlaylistModalProps {
   visible: boolean;
@@ -166,18 +170,23 @@ export const YouTubePlaylistModal: React.FC<YouTubePlaylistModalProps> = ({
         style={styles.headerGradient}
       >
         <View style={styles.coverWrapper}>
-          <ExpoImage
-            source={{ uri: modalCover }}
-            placeholder={{ uri: fallbackCover }}
-            placeholderContentFit="cover"
-            style={styles.albumArt}
-            contentFit="cover"
-            transition={100}
-            cachePolicy="memory-disk"
-            priority="high"
-            recyclingKey={playlistId || modalCover}
-            onError={handleImageError}
-          />
+          <View style={styles.coverInner}>
+            <ExpoImage
+              source={{ uri: modalCover }}
+              placeholder={{ uri: fallbackCover }}
+              placeholderContentFit="cover"
+              style={[
+                styles.albumArt,
+                needsYouTubeLetterboxCrop(modalCover) && YOUTUBE_LETTERBOX_CROP_STYLE,
+              ]}
+              contentFit="cover"
+              transition={100}
+              cachePolicy="memory-disk"
+              priority="high"
+              recyclingKey={playlistId || modalCover}
+              onError={handleImageError}
+            />
+          </View>
 
           <View style={styles.badgePill}>
             <Text style={styles.badgePillText}>{playlistBadge.toUpperCase()}</Text>
@@ -377,13 +386,18 @@ const styles = StyleSheet.create({
     elevation: 16,
     marginBottom: 20,
   },
-  albumArt: {
+  coverInner: {
     width: 220,
     height: 220,
     borderRadius: 24,
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.16)',
     backgroundColor: '#141720',
+    overflow: 'hidden',
+  },
+  albumArt: {
+    width: '100%',
+    height: '100%',
   },
   badgePill: {
     position: 'absolute',

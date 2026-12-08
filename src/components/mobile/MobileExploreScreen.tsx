@@ -23,6 +23,10 @@ import { useAppTheme } from '@/contexts/ThemeContext';
 import { useAudio } from '@/contexts/AudioContext';
 import { YOUTUBE_OPUS_BADGE } from '@/services/youtubeMusicApi';
 import {
+  needsYouTubeLetterboxCrop,
+  YOUTUBE_LETTERBOX_CROP_STYLE,
+} from '@/services/imageUtils';
+import {
   ExploreSong,
   ExploreAlbum,
   ExploreVideo,
@@ -500,7 +504,11 @@ export const MobileExploreScreen: React.FC<MobileExploreScreenProps> = ({ onNavi
                       <View style={styles.songThumbWrapper}>
                         <ExpoImage
                           source={{ uri: song.thumbnail }}
-                          style={styles.songThumb}
+                          style={[
+                            styles.songThumb,
+                            needsYouTubeLetterboxCrop(song.thumbnail, song.id) &&
+                              YOUTUBE_LETTERBOX_CROP_STYLE,
+                          ]}
                           contentFit="cover"
                         />
                         <View style={styles.playOverlay}>
@@ -563,7 +571,11 @@ export const MobileExploreScreen: React.FC<MobileExploreScreenProps> = ({ onNavi
                     <View style={[styles.gridAlbumCoverWrapper, { height: dynamicGridCardWidth }]}>
                       <ExpoImage
                         source={{ uri: album.thumbnail }}
-                        style={styles.gridAlbumCover}
+                        style={[
+                          styles.gridAlbumCover,
+                          needsYouTubeLetterboxCrop(album.thumbnail, album.id) &&
+                            YOUTUBE_LETTERBOX_CROP_STYLE,
+                        ]}
                         contentFit="cover"
                       />
                       <View style={styles.albumTypeBadge}>
@@ -811,7 +823,11 @@ export const MobileExploreScreen: React.FC<MobileExploreScreenProps> = ({ onNavi
                                   <View style={styles.categorySongThumbWrapper}>
                                     <ExpoImage
                                       source={{ uri: songItem.thumbnail }}
-                                      style={styles.categorySongThumb}
+                                      style={[
+                                        styles.categorySongThumb,
+                                        needsYouTubeLetterboxCrop(songItem.thumbnail, songItem.id) &&
+                                          YOUTUBE_LETTERBOX_CROP_STYLE,
+                                      ]}
                                       contentFit="cover"
                                     />
                                     <View style={styles.categorySongPlayOverlay}>
@@ -986,7 +1002,11 @@ export const MobileExploreScreen: React.FC<MobileExploreScreenProps> = ({ onNavi
                           <View style={styles.shelfCoverWrapper}>
                             <ExpoImage
                               source={{ uri: item.thumbnail }}
-                              style={styles.shelfCover}
+                              style={[
+                                styles.shelfCover,
+                                needsYouTubeLetterboxCrop(item.thumbnail, item.id) &&
+                                  YOUTUBE_LETTERBOX_CROP_STYLE,
+                              ]}
                               contentFit="cover"
                             />
                             <View style={styles.playlistTagBadge}>
@@ -1080,7 +1100,11 @@ export const MobileExploreScreen: React.FC<MobileExploreScreenProps> = ({ onNavi
                         playlistDetail.thumbnail ||
                         'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=800',
                     }}
-                    style={styles.playlistArt}
+                    style={[
+                      styles.playlistArt,
+                      needsYouTubeLetterboxCrop(playlistDetail.thumbnail) &&
+                        YOUTUBE_LETTERBOX_CROP_STYLE,
+                    ]}
                     contentFit="cover"
                   />
                 </View>
@@ -1169,11 +1193,17 @@ export const MobileExploreScreen: React.FC<MobileExploreScreenProps> = ({ onNavi
                         )}
                       </View>
 
-                      <ExpoImage
-                        source={{ uri: track.thumbnail }}
-                        style={styles.trackThumbnail}
-                        contentFit="cover"
-                      />
+                      <View style={styles.trackThumbWrapper}>
+                        <ExpoImage
+                          source={{ uri: track.thumbnail }}
+                          style={[
+                            styles.trackThumbnail,
+                            needsYouTubeLetterboxCrop(track.thumbnail, track.id) &&
+                              YOUTUBE_LETTERBOX_CROP_STYLE,
+                          ]}
+                          contentFit="cover"
+                        />
+                      </View>
 
                       <View style={styles.trackInfoCol}>
                         <Text
@@ -1587,6 +1617,7 @@ const styles = StyleSheet.create({
     height: BASE_GRID_CARD_WIDTH,
     position: 'relative',
     backgroundColor: '#1E1E1E',
+    overflow: 'hidden',
   },
   gridAlbumCover: {
     width: '100%',
@@ -2000,11 +2031,17 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
-  trackThumbnail: {
+  trackThumbWrapper: {
     width: 44,
     height: 44,
     borderRadius: 6,
     marginHorizontal: 10,
+    overflow: 'hidden',
+    backgroundColor: '#1E1E1E',
+  },
+  trackThumbnail: {
+    width: '100%',
+    height: '100%',
   },
   trackInfoCol: {
     flex: 1,

@@ -1083,7 +1083,7 @@ export const GlobalVideoPlayer: React.FC = () => {
         <FullscreenVideoOverlay
           player={player}
           isVisible={isFullscreen}
-          qualityBadge={videoStream?.qualityBadge || '1080p HD'}
+          qualityBadge={videoStream?.qualityBadge || (__DEV__ ? '720p 60fps' : '1080p HD')}
           title={activeVideo.title}
           artist={activeVideo.author}
           isPlaying={isVideoPlaying}

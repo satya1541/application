@@ -26,7 +26,11 @@ import {
 import { SongItemRow } from '../common/SongItemRow';
 import { MiniPlayer } from '../player/MiniPlayer';
 import { GLASS_THEME } from '@/constants/glassTheme';
-import { getSafeCoverArt } from '@/services/imageUtils';
+import {
+  getSafeCoverArt,
+  needsYouTubeLetterboxCrop,
+  YOUTUBE_LETTERBOX_CROP_STYLE,
+} from '@/services/imageUtils';
 import { autoFixImportedPlaylistCovers } from '@/services/playlistImportService';
 import { sharePlaylist } from '@/services/playlistShareService';
 import { useAuth } from '@/contexts/AuthContext';
@@ -186,7 +190,14 @@ export const UserPlaylistModal: React.FC<UserPlaylistModalProps> = ({
           >
             <View style={styles.coverWrapper}>
               {coverUri ? (
-                <ExpoImage source={{ uri: coverUri }} style={styles.coverImage} contentFit="cover" />
+                <ExpoImage
+                  source={{ uri: coverUri }}
+                  style={[
+                    styles.coverImage,
+                    needsYouTubeLetterboxCrop(coverUri) && YOUTUBE_LETTERBOX_CROP_STYLE,
+                  ]}
+                  contentFit="cover"
+                />
               ) : (
                 <LinearGradient
                   colors={['#1DB954', '#0d7332']}

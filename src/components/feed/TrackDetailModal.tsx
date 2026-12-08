@@ -19,7 +19,11 @@ import { useAppTheme } from '@/contexts/ThemeContext';
 import { SongItemRow } from '../common/SongItemRow';
 import { SourceBadge } from '../common/SourceBadge';
 import { ClientRecommendationEngine } from '@/services/recommendationEngine';
-import { getSafeCoverArt } from '@/services/imageUtils';
+import {
+  getSafeCoverArt,
+  needsYouTubeLetterboxCrop,
+  YOUTUBE_LETTERBOX_CROP_STYLE,
+} from '@/services/imageUtils';
 
 interface TrackDetailModalProps {
   song: Song | null;
@@ -134,8 +138,12 @@ export const TrackDetailModal: React.FC<TrackDetailModalProps> = ({
           <View style={styles.heroSection}>
             <View style={styles.artworkContainer}>
               <ExpoImage
-                source={{ uri: getSafeCoverArt(song.cover) }}
-                style={styles.coverImage}
+                source={{ uri: getSafeCoverArt(song.cover, song.id) }}
+                style={[
+                  styles.coverImage,
+                  needsYouTubeLetterboxCrop(song.cover, song.id, song.source) &&
+                    YOUTUBE_LETTERBOX_CROP_STYLE,
+                ]}
                 contentFit="cover"
                 transition={200}
               />

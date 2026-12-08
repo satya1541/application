@@ -194,7 +194,24 @@ interface CachedVideoStream {
 }
 
 const videoStreamCache = new Map<string, CachedVideoStream>();
+const inFlightVideoDetailPromises = new Map<string, Promise<VideoStreamDetails | null>>();
 const MAX_VIDEO_CACHE_ENTRIES = 50;
+
+/**
+ * Synchronous 0ms cache lookup for direct YouTube video stream details.
+ */
+export function getCachedDirectYouTubeVideoDetails(videoId?: string | null): VideoStreamDetails | null {
+  if (!videoId) return null;
+  const cleanId = videoId.replace(/^yt_/, '').trim();
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(cleanId)) {
+    return null;
+  }
+  const cached = videoStreamCache.get(cleanId);
+  if (cached && Date.now() < cached.expiresAt - 300000) {
+    return cached.details;
+  }
+  return null;
+}
 
 function setCachedVideoDetails(cleanId: string, details: VideoStreamDetails): void {
   if (videoStreamCache.size >= MAX_VIDEO_CACHE_ENTRIES) {
@@ -219,6 +236,22 @@ function scoreVideoFormat(f: any): number {
   const h = f.height || 0;
   const fps = f.fps || 30;
   const br = f.bitrate || 0;
+
+  if (__DEV__) {
+    // In development testing, cap video quality at 720p and strongly favor 60fps
+    if (h === 720 || q.includes('720')) {
+      score += 45000000;
+    } else if (h > 0 && h < 720) {
+      score += 15000000;
+    }
+
+    if (fps >= 50 || /\b60\b|60fps|p60/i.test(q)) {
+      score += 20000000;
+    }
+
+    score += Math.min(br, 10000000);
+    return score;
+  }
 
   // 1. Resolution tiers (Favor 4K / 2K for max sharpness and supersampled color)
   if (h >= 2160 || q.includes('2160') || q.includes('4k')) {
@@ -283,6 +316,12 @@ export async function resolveDirectYouTubeVideoDetails(videoId: string): Promise
     videoStreamCache.delete(cleanId);
   }
 
+  const existingPromise = inFlightVideoDetailPromises.get(cleanId);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const fetchPromise = (async (): Promise<VideoStreamDetails | null> => {
   try {
     const visitorData = await getYouTubeVisitorData();
 
@@ -349,8 +388,16 @@ export async function resolveDirectYouTubeVideoDetails(videoId: string): Promise
       return null;
     }
 
-    videoFormats.sort((a: any, b: any) => scoreVideoFormat(b) - scoreVideoFormat(a));
-    const best = videoFormats[0];
+    let candidateFormats = videoFormats;
+    if (__DEV__) {
+      const capped = videoFormats.filter((f: any) => (f.height || 0) <= 720);
+      if (capped.length > 0) {
+        candidateFormats = capped;
+      }
+    }
+
+    candidateFormats.sort((a: any, b: any) => scoreVideoFormat(b) - scoreVideoFormat(a));
+    const best = candidateFormats[0];
     const { resolution, badge } = getResolutionLabel(best);
 
     const details: VideoStreamDetails = {
@@ -371,6 +418,14 @@ export async function resolveDirectYouTubeVideoDetails(videoId: string): Promise
       return null;
     }
     return null;
+  }
+  })();
+
+  inFlightVideoDetailPromises.set(cleanId, fetchPromise);
+  try {
+    return await fetchPromise;
+  } finally {
+    inFlightVideoDetailPromises.delete(cleanId);
   }
 }
 

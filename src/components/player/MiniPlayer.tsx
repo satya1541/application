@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -16,9 +16,24 @@ import { Ionicons } from '@expo/vector-icons';
 import { useAudio, useAudioProgress } from '@/contexts/AudioContext';
 import { useAppTheme } from '@/contexts/ThemeContext';
 import { getSafeCoverArt, isYouTubeCover } from '@/services/imageUtils';
-import { triggerOpenFullPlayer } from '@/services/playerSheetController';
+import {
+  getIsFullPlayerOpen,
+  registerPlayerSheetListeners,
+  triggerOpenFullPlayer,
+} from '@/services/playerSheetController';
+import { resolveDirectYouTubeVideoDetails } from '@/services/youtubeStreamResolver';
 import { GLASS_THEME } from '@/constants/glassTheme';
 import { useResponsive } from '@/hooks/useResponsive';
+import { MiniPlayerVideoBackground } from './MiniPlayerVideoBackground';
+
+let nextMiniPlayerInstanceId = 1;
+let mountedMiniPlayerIds: number[] = [];
+let miniPlayerStackListeners: Array<() => void> = [];
+const notifyMiniPlayerStack = () => {
+  for (const listener of miniPlayerStackListeners) {
+    listener();
+  }
+};
 
 const { width } = Dimensions.get('window');
 
@@ -78,6 +93,87 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({ bottomOffset }) => {
   const fadeAnim = useRef(new Animated.Value(1)).current;
   const isDragging = useRef(false);
   const isDismissing = useRef(false);
+
+  // Ensure only the topmost mounted MiniPlayer plays video when modals are stacked
+  const instanceIdRef = useRef<number>(nextMiniPlayerInstanceId++);
+  const [isTopmostMiniPlayer, setIsTopmostMiniPlayer] = useState<boolean>(true);
+  const [isFullPlayerOpen, setIsFullPlayerOpen] = useState<boolean>(() =>
+    getIsFullPlayerOpen()
+  );
+  const [canvasVideoUrl, setCanvasVideoUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    const id = instanceIdRef.current;
+    mountedMiniPlayerIds.push(id);
+    const updateTopmost = () => {
+      setIsTopmostMiniPlayer(
+        mountedMiniPlayerIds[mountedMiniPlayerIds.length - 1] === id
+      );
+    };
+    miniPlayerStackListeners.push(updateTopmost);
+    notifyMiniPlayerStack();
+
+    return () => {
+      mountedMiniPlayerIds = mountedMiniPlayerIds.filter((item) => item !== id);
+      miniPlayerStackListeners = miniPlayerStackListeners.filter(
+        (l) => l !== updateTopmost
+      );
+      notifyMiniPlayerStack();
+    };
+  }, []);
+
+  useEffect(() => {
+    const unregister = registerPlayerSheetListeners(
+      () => setIsFullPlayerOpen(true),
+      () => setIsFullPlayerOpen(false)
+    );
+    return unregister;
+  }, []);
+
+  const isLossless =
+    currentSong?.quality === 'Lossless' || currentSong?.source === 'jiosaavn';
+  const isYouTube =
+    currentSong?.source === 'youtube' || currentSong?.id?.startsWith('yt_');
+
+  useEffect(() => {
+    setCanvasVideoUrl(null);
+  }, [currentSong?.id, currentSong?.source]);
+
+  useEffect(() => {
+    if (
+      !currentSong?.id ||
+      !isYouTube ||
+      isLossless ||
+      isFullPlayerOpen ||
+      !isTopmostMiniPlayer
+    ) {
+      return;
+    }
+    let isMounted = true;
+    resolveDirectYouTubeVideoDetails(currentSong.id)
+      .then((details) => {
+        if (isMounted && details?.url) {
+          setCanvasVideoUrl(details.url);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      isMounted = false;
+    };
+  }, [
+    currentSong?.id,
+    isYouTube,
+    isLossless,
+    isFullPlayerOpen,
+    isTopmostMiniPlayer,
+  ]);
+
+  const shouldShowVideo =
+    !isFullPlayerOpen &&
+    isTopmostMiniPlayer &&
+    !isLossless &&
+    Boolean(canvasVideoUrl);
 
   // Reset positioning & opacity whenever a new song starts
   useEffect(() => {
@@ -193,12 +289,25 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({ bottomOffset }) => {
       ]}
       {...panResponder.panHandlers}
     >
-      <View style={styles.container}>
-        <BlurView
-          intensity={GLASS_THEME.blur.navIntensity}
-          tint="dark"
-          style={StyleSheet.absoluteFill}
-        />
+      <View
+        style={[
+          styles.container,
+          shouldShowVideo && styles.videoContainerOverride,
+        ]}
+      >
+        {shouldShowVideo && canvasVideoUrl ? (
+          <MiniPlayerVideoBackground
+            videoUrl={canvasVideoUrl}
+            isPlaying={isPlaying}
+            isVisible={shouldShowVideo}
+          />
+        ) : (
+          <BlurView
+            intensity={GLASS_THEME.blur.navIntensity}
+            tint="dark"
+            style={StyleSheet.absoluteFill}
+          />
+        )}
         <LinearGradient
           colors={['rgba(255, 255, 255, 0.14)', 'rgba(255, 255, 255, 0.02)', 'transparent']}
           start={{ x: 0, y: 0 }}
@@ -349,6 +458,10 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.5,
     shadowRadius: 16,
     elevation: 10,
+  },
+  videoContainerOverride: {
+    backgroundColor: '#050508',
+    borderColor: 'rgba(255, 255, 255, 0.16)',
   },
   contentRow: {
     flexDirection: 'row',
