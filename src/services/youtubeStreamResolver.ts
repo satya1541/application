@@ -5,8 +5,6 @@
  * Bypasses Botguard and requires no third-party proxies, ensuring the user hears the EXACT original audio.
  */
 
-import { Dimensions } from 'react-native';
-
 let cachedVisitorData: string | null = null;
 let visitorDataExpiresAt = 0;
 
@@ -232,15 +230,14 @@ function setCachedVideoDetails(cleanId: string, details: VideoStreamDetails): vo
   videoStreamCache.set(cleanId, { details, expiresAt });
 }
 
-function scoreVideoFormat(f: any, maxTargetHeight: number): number {
+function scoreVideoFormat(f: any): number {
   let score = 0;
   const q = (f.qualityLabel || '').toLowerCase();
-  const mime = (f.mimeType || '').toLowerCase();
   const h = f.height || 0;
   const fps = f.fps || 30;
   const br = f.bitrate || 0;
 
-  if (__DEV__ || maxTargetHeight <= 720) {
+  if (__DEV__) {
     // In development testing, cap video quality at 720p and strongly favor 60fps
     if (h === 720 || q.includes('720')) {
       score += 45000000;
@@ -256,33 +253,26 @@ function scoreVideoFormat(f: any, maxTargetHeight: number): number {
     return score;
   }
 
-  // Prefer hardware-friendly codecs (H.264 / VP9) over software-heavy AV1 (av01)
-  if (mime.includes('avc1')) {
-    score += 8000000;
-  } else if (mime.includes('vp9') || mime.includes('vp09')) {
-    score += 6000000;
-  } else if (mime.includes('av01')) {
-    score -= 25000000;
-  }
-
-  // Resolution tiers capped at device hardware sweet spot (1080p60 for phones, up to 2K for tablets)
-  if (h >= 1440 && maxTargetHeight >= 1440) {
-    score += 36000000;
+  // 1. Resolution tiers (Favor 4K / 2K for max sharpness and supersampled color)
+  if (h >= 2160 || q.includes('2160') || q.includes('4k')) {
+    score += 45000000;
+  } else if (h >= 1440 || q.includes('1440') || q.includes('2k')) {
+    score += 40000000;
   } else if (h >= 1080 || q.includes('1080')) {
-    score += 35000000;
+    score += 25000000;
   } else if (h >= 720 || q.includes('720')) {
-    score += 20000000;
+    score += 15000000;
   } else {
     score += 5000000;
   }
 
-  // High frame rate bonus (50fps/60fps gives significantly smoother motion than 24/30fps)
+  // 2. High frame rate bonus (50fps/60fps)
   if (fps >= 50 || /\b60\b|60fps|p60/i.test(q)) {
-    score += 12000000;
+    score += 6000000;
   }
 
-  // Bitrate bonus (vital for sharpness while avoiding oversized spikes)
-  score += Math.min(br, 15000000);
+  // 3. Bitrate bonus (vital for sharpness & eliminating compression artifacts)
+  score += Math.min(br, 25000000);
 
   return score;
 }
@@ -398,24 +388,15 @@ export async function resolveDirectYouTubeVideoDetails(videoId: string): Promise
       return null;
     }
 
-    // Prefer hardware-accelerated H.264 / VP9 streams; only fall back to AV1 if nothing else exists
-    const hwFormats = videoFormats.filter(
-      (f: any) => !String(f.mimeType || '').toLowerCase().includes('av01')
-    );
-    let candidateFormats = hwFormats.length > 0 ? hwFormats : videoFormats;
-
-    const { width: winW, height: winH } = Dimensions.get('window');
-    const isTablet = Math.min(winW, winH) >= 600;
-    const maxTargetHeight = __DEV__ ? 720 : isTablet ? 1440 : 1080;
-
-    const capped = candidateFormats.filter((f: any) => (f.height || 0) <= maxTargetHeight);
-    if (capped.length > 0) {
-      candidateFormats = capped;
+    let candidateFormats = videoFormats;
+    if (__DEV__) {
+      const capped = videoFormats.filter((f: any) => (f.height || 0) <= 720);
+      if (capped.length > 0) {
+        candidateFormats = capped;
+      }
     }
 
-    candidateFormats.sort(
-      (a: any, b: any) => scoreVideoFormat(b, maxTargetHeight) - scoreVideoFormat(a, maxTargetHeight)
-    );
+    candidateFormats.sort((a: any, b: any) => scoreVideoFormat(b) - scoreVideoFormat(a));
     const best = candidateFormats[0];
     const { resolution, badge } = getResolutionLabel(best);
 

@@ -19,7 +19,7 @@ import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import { VideoView, type VideoPlayer } from 'expo-video';
 import { LinearGradient } from 'expo-linear-gradient';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import { useAudio, useAudioProgress, getExactAudioCurrentTime } from '@/contexts/AudioContext';
+import { useAudio, useAudioProgress } from '@/contexts/AudioContext';
 import { useVideoProgress } from '@/contexts/VideoPlayerContext';
 import { lockPortraitAsync, addOrientationListener } from '@/services/orientationManager';
 
@@ -51,130 +51,6 @@ const formatTime = (seconds: number): string => {
   return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 };
 
-interface FullscreenProgressBarProps {
-  isMusicMode: boolean;
-  isLive: boolean;
-  overridePosition?: number;
-  overrideDuration?: number;
-  seekTo: (seconds: number) => void;
-  onExit: () => void;
-  onScrubStart: () => void;
-  onScrubEnd: () => void;
-}
-
-/**
- * Isolated 500ms progress bar subscriber so VideoView and fullscreen controls
- * do not re-render twice per second during playback.
- */
-const FullscreenProgressBar = React.memo<FullscreenProgressBarProps>(
-  ({
-    isMusicMode,
-    isLive,
-    overridePosition,
-    overrideDuration,
-    seekTo,
-    onExit,
-    onScrubStart,
-    onScrubEnd,
-  }) => {
-    const { position: audioPosition, duration: audioDuration } = useAudioProgress();
-    const { currentTime: videoPosition, duration: videoDuration } = useVideoProgress();
-    const [isScrubbing, setIsScrubbing] = useState(false);
-    const [scrubValue, setScrubValue] = useState<number | null>(null);
-    const seekTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    useEffect(() => {
-      return () => {
-        if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
-      };
-    }, []);
-
-    const position =
-      overridePosition !== undefined
-        ? overridePosition
-        : isMusicMode
-        ? audioPosition
-        : videoPosition;
-
-    const duration =
-      overrideDuration !== undefined
-        ? overrideDuration
-        : isMusicMode
-        ? audioDuration
-        : videoDuration || 0;
-
-    const currentDisplayTime = isScrubbing && scrubValue !== null ? scrubValue : position;
-
-    const handleSlidingStart = useCallback(
-      (val?: number) => {
-        if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
-        onScrubStart();
-        setIsScrubbing(true);
-        setScrubValue(val !== undefined ? val : position);
-      },
-      [position, onScrubStart]
-    );
-
-    const handleValueChange = useCallback((val: number) => {
-      setScrubValue(val);
-    }, []);
-
-    const handleSlidingComplete = useCallback(
-      async (val: number) => {
-        setScrubValue(val);
-        try {
-          await seekTo(val);
-        } catch {}
-        if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
-        seekTimeoutRef.current = setTimeout(() => {
-          setIsScrubbing(false);
-          setScrubValue(null);
-        }, 400);
-        onScrubEnd();
-      },
-      [seekTo, onScrubEnd]
-    );
-
-    return (
-      <View style={styles.bottomBar}>
-        {isLive ? (
-          <View style={styles.fullscreenLiveBar}>
-            <View style={styles.liveDot} />
-            <Text style={styles.fullscreenLiveText}>LIVE STREAM</Text>
-          </View>
-        ) : (
-          <>
-            <Text style={styles.timeText}>{formatTime(currentDisplayTime)}</Text>
-
-            <Slider
-              style={styles.slider}
-              minimumValue={0}
-              maximumValue={Math.max(1, duration || 1)}
-              value={Math.min(Math.max(0, currentDisplayTime), Math.max(1, duration || 1))}
-              minimumTrackTintColor="#38bdf8"
-              maximumTrackTintColor="rgba(255, 255, 255, 0.28)"
-              thumbTintColor="#38bdf8"
-              onSlidingStart={handleSlidingStart}
-              onValueChange={handleValueChange}
-              onSlidingComplete={handleSlidingComplete}
-            />
-
-            <Text style={styles.timeText}>{formatTime(duration || 0)}</Text>
-          </>
-        )}
-
-        <TouchableOpacity
-          onPress={onExit}
-          style={styles.collapseBtn}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-        >
-          <MaterialIcons name="fullscreen-exit" size={28} color="#ffffff" />
-        </TouchableOpacity>
-      </View>
-    );
-  }
-);
-
 export const FullscreenVideoOverlay: React.FC<FullscreenVideoOverlayProps> = ({
   player,
   isVisible,
@@ -192,11 +68,14 @@ export const FullscreenVideoOverlay: React.FC<FullscreenVideoOverlayProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const { currentSong, isPlaying: audioIsPlaying, togglePlay: audioTogglePlay, seekTo: audioSeekTo } = useAudio();
-  const musicDuration = currentSong?.duration || 0;
+  const { position: audioPosition, duration: audioDuration } = useAudioProgress();
+  const { currentTime: videoPosition, duration: videoDuration } = useVideoProgress();
 
   // Determine if this is audio-synced music video canvas (from VideoCanvasView) or standalone video (from YSearch GlobalVideoPlayer)
   const isMusicMode = Boolean(
-    isAudioSynced || (!overrideTitle && Boolean(currentSong))
+    isAudioSynced ||
+    (!overrideTitle && (currentSong || audioDuration > 0)) ||
+    (videoDuration === 0 && (audioDuration > 0 || currentSong))
   );
 
   const isPlaying =
@@ -204,27 +83,15 @@ export const FullscreenVideoOverlay: React.FC<FullscreenVideoOverlayProps> = ({
       ? overrideIsPlaying
       : (isMusicMode ? audioIsPlaying : true);
 
-  const getLivePosition = useCallback(() => {
-    if (overridePosition !== undefined) return overridePosition;
-    if (isMusicMode) return getExactAudioCurrentTime();
-    try {
-      const t = player?.currentTime;
-      return typeof t === 'number' && !isNaN(t) && t >= 0 ? t : 0;
-    } catch {
-      return 0;
-    }
-  }, [overridePosition, isMusicMode, player]);
+  const position =
+    overridePosition !== undefined
+      ? overridePosition
+      : (isMusicMode ? audioPosition : (player ? videoPosition : audioPosition));
 
-  const getLiveDuration = useCallback(() => {
-    if (overrideDuration !== undefined) return overrideDuration;
-    if (isMusicMode && musicDuration > 0) return musicDuration;
-    try {
-      const d = player?.duration;
-      return typeof d === 'number' && !isNaN(d) && d > 0 ? d : musicDuration;
-    } catch {
-      return musicDuration;
-    }
-  }, [overrideDuration, isMusicMode, musicDuration, player]);
+  const duration =
+    overrideDuration !== undefined
+      ? overrideDuration
+      : (isMusicMode ? audioDuration : (player ? (videoDuration || 0) : audioDuration));
 
   const togglePlay = overrideTogglePlay || (isMusicMode ? audioTogglePlay : () => {});
   const seekTo = overrideSeekTo || (isMusicMode ? audioSeekTo : () => {});
@@ -246,40 +113,59 @@ export const FullscreenVideoOverlay: React.FC<FullscreenVideoOverlayProps> = ({
 
   const [controlsVisible, setControlsVisible] = useState(true);
   const [contentFit, setContentFit] = useState<'contain' | 'cover'>('cover');
-  const [isVivid, setIsVivid] = useState<boolean>(false);
-  const isScrubbingRef = useRef(false);
+  const [isVivid, setIsVivid] = useState<boolean>(true);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [scrubValue, setScrubValue] = useState<number | null>(null);
+  const seekTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const videoViewRef = useRef<VideoView>(null);
 
-  // Smooth fade veil over native SurfaceView (avoids scaling/fading SurfaceView directly on Android)
-  const transitionVeilOpacity = useRef(new Animated.Value(1)).current;
+  // Cinema-grade scale & fade transitions for entering / exiting fullscreen
+  const fullscreenScaleAnim = useRef(new Animated.Value(0.92)).current;
+  const fullscreenFadeAnim = useRef(new Animated.Value(0)).current;
   const isExitingRef = useRef(false);
 
   useEffect(() => {
     if (isVisible) {
       isExitingRef.current = false;
-      transitionVeilOpacity.setValue(0.65);
-      Animated.timing(transitionVeilOpacity, {
-        toValue: 0,
-        duration: 180,
-        useNativeDriver: true,
-      }).start();
+      fullscreenScaleAnim.setValue(0.92);
+      fullscreenFadeAnim.setValue(0);
+      Animated.parallel([
+        Animated.timing(fullscreenFadeAnim, {
+          toValue: 1,
+          duration: 180,
+          useNativeDriver: true,
+        }),
+        Animated.spring(fullscreenScaleAnim, {
+          toValue: 1,
+          tension: 160,
+          friction: 14,
+          useNativeDriver: true,
+        }),
+      ]).start();
     }
-  }, [isVisible, transitionVeilOpacity]);
+  }, [isVisible, fullscreenScaleAnim, fullscreenFadeAnim]);
 
-  // Exit fullscreen cleanly with fade veil
+  // Exit fullscreen cleanly with reverse zoom & fade
   const handleExit = useCallback(async () => {
     if (isExitingRef.current) return;
     isExitingRef.current = true;
-    Animated.timing(transitionVeilOpacity, {
-      toValue: 1,
-      duration: 120,
-      useNativeDriver: true,
-    }).start(() => {
+    Animated.parallel([
+      Animated.timing(fullscreenFadeAnim, {
+        toValue: 0,
+        duration: 140,
+        useNativeDriver: true,
+      }),
+      Animated.timing(fullscreenScaleAnim, {
+        toValue: 0.92,
+        duration: 140,
+        useNativeDriver: true,
+      }),
+    ]).start(() => {
       lockPortraitAsync().catch(() => {});
       onExitFullscreen();
       isExitingRef.current = false;
     });
-  }, [onExitFullscreen, transitionVeilOpacity]);
+  }, [onExitFullscreen, fullscreenFadeAnim, fullscreenScaleAnim]);
 
   const handleTriggerPiP = useCallback(async () => {
     try {
@@ -300,6 +186,12 @@ export const FullscreenVideoOverlay: React.FC<FullscreenVideoOverlayProps> = ({
     } catch {}
   }, [player]);
 
+  useEffect(() => {
+    return () => {
+      if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+    };
+  }, []);
+
   // Ripple feedback states for double-tap seek
   const [seekFeedback, setSeekFeedback] = useState<'-10' | '+10' | null>(null);
   const lastTapRef = useRef<number>(0);
@@ -317,7 +209,7 @@ export const FullscreenVideoOverlay: React.FC<FullscreenVideoOverlayProps> = ({
       clearTimeout(hideControlsTimerRef.current);
     }
     hideControlsTimerRef.current = setTimeout(() => {
-      if (!isScrubbingRef.current) {
+      if (!isScrubbing) {
         Animated.timing(controlsOpacity, {
           toValue: 0,
           duration: 300,
@@ -325,17 +217,7 @@ export const FullscreenVideoOverlay: React.FC<FullscreenVideoOverlayProps> = ({
         }).start(() => setControlsVisible(false));
       }
     }, 3500);
-  }, [controlsOpacity]);
-
-  const handleScrubStart = useCallback(() => {
-    if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
-    isScrubbingRef.current = true;
-  }, []);
-
-  const handleScrubEnd = useCallback(() => {
-    isScrubbingRef.current = false;
-    resetHideTimer();
-  }, [resetHideTimer]);
+  }, [controlsOpacity, isScrubbing]);
 
   const showControls = useCallback(() => {
     setControlsVisible(true);
@@ -360,6 +242,31 @@ export const FullscreenVideoOverlay: React.FC<FullscreenVideoOverlayProps> = ({
     }
   }, [controlsVisible, controlsOpacity, showControls]);
 
+  // Handle slider scrubbing gestures with rubber-band protection
+  const handleSlidingStart = useCallback((val?: number) => {
+    if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
+    if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+    setIsScrubbing(true);
+    setScrubValue(val !== undefined ? val : position);
+  }, [position]);
+
+  const handleValueChange = useCallback((val: number) => {
+    setScrubValue(val);
+  }, []);
+
+  const handleSlidingComplete = useCallback(async (val: number) => {
+    setScrubValue(val);
+    try {
+      await seekTo(val);
+    } catch {}
+    if (seekTimeoutRef.current) clearTimeout(seekTimeoutRef.current);
+    seekTimeoutRef.current = setTimeout(() => {
+      setIsScrubbing(false);
+      setScrubValue(null);
+    }, 400);
+    resetHideTimer();
+  }, [seekTo, resetHideTimer]);
+
   // Handle Double-Tap Seek (YouTube behavior: left side -10s, right side +10s)
   const handleTouch = (evt: any) => {
     const now = Date.now();
@@ -373,15 +280,13 @@ export const FullscreenVideoOverlay: React.FC<FullscreenVideoOverlayProps> = ({
 
       const isLeft = tapX < windowWidth * 0.4;
       const isRight = tapX > windowWidth * 0.6;
-      const curPos = getLivePosition();
-      const curDur = getLiveDuration();
 
       if (isLeft) {
-        const target = Math.max(0, curPos - 10);
+        const target = Math.max(0, position - 10);
         seekTo(target);
         triggerSeekFeedback('-10');
       } else if (isRight) {
-        const target = curDur > 0 ? Math.min(curDur, curPos + 10) : curPos + 10;
+        const target = Math.min(duration || 0, position + 10);
         seekTo(target);
         triggerSeekFeedback('+10');
       } else {
@@ -473,6 +378,8 @@ export const FullscreenVideoOverlay: React.FC<FullscreenVideoOverlayProps> = ({
 
   if (!isVisible || !player) return null;
 
+  const currentDisplayTime = isScrubbing && scrubValue !== null ? scrubValue : position;
+
   return (
     <Modal
       visible={isVisible}
@@ -483,37 +390,48 @@ export const FullscreenVideoOverlay: React.FC<FullscreenVideoOverlayProps> = ({
       onRequestClose={handleExit}
     >
       <StatusBar hidden={!controlsVisible} animated />
-      <View style={styles.container} {...fullscreenPanResponder.panHandlers}>
-        {/* Fullscreen Video View: Native surfaceView for direct Hardware Composer rendering (zero GPU texture copy) */}
+      <Animated.View
+        style={[
+          styles.container,
+          {
+            opacity: fullscreenFadeAnim,
+            transform: [{ scale: fullscreenScaleAnim }],
+          },
+        ]}
+        {...fullscreenPanResponder.panHandlers}
+      >
+        {/* Fullscreen Video View: Native surfaceView for direct hardware compositor overlay, full 10-bit HDR/DCI-P3 color and maximum sharpness */}
         <VideoView
           ref={videoViewRef}
           style={StyleSheet.absoluteFill}
           player={player}
           contentFit={contentFit}
           nativeControls={false}
-          surfaceType={Platform.OS === 'android' ? 'surfaceView' : undefined}
+          surfaceType={Platform.OS === 'android' ? 'textureView' : undefined}
           allowsPictureInPicture={Boolean(!isMusicMode && isPlaying && !audioIsPlaying)}
           startsPictureInPictureAutomatically={Boolean(!isMusicMode && isPlaying && !audioIsPlaying)}
           onPictureInPictureStart={handleExit}
           onPictureInPictureStop={handleExit}
         />
 
-        {/* Smooth black transition veil over SurfaceView */}
-        <Animated.View
-          style={[
-            StyleSheet.absoluteFill,
-            { backgroundColor: '#000000', opacity: transitionVeilOpacity },
-          ]}
-          pointerEvents="none"
-        />
-
-        {/* Vivid / HDR Color Boost Layer: Micro-contrast enhancer (optional) */}
+        {/* Vivid / HDR Color Boost Layer: Micro-contrast enhancer and warm color saturation pop */}
         {isVivid && (
-          <LinearGradient
-            colors={['rgba(0, 0, 0, 0.16)', 'transparent', 'rgba(0, 0, 0, 0.22)']}
-            style={StyleSheet.absoluteFill}
-            pointerEvents="none"
-          />
+          <View style={StyleSheet.absoluteFill} pointerEvents="none">
+            {/* Subtle cinematic micro-contrast vignette to deepen black levels without clipping highlights */}
+            <LinearGradient
+              colors={['rgba(0, 0, 0, 0.16)', 'transparent', 'rgba(0, 0, 0, 0.22)']}
+              style={StyleSheet.absoluteFill}
+              pointerEvents="none"
+            />
+            {/* Subtle warm saturation lift (enhances reds, golds, skin tones & lights) */}
+            <View
+              style={[
+                StyleSheet.absoluteFill,
+                { backgroundColor: 'rgba(255, 120, 0, 0.015)' },
+              ]}
+              pointerEvents="none"
+            />
+          </View>
         )}
 
         {/* Double-tap visual feedback */}
@@ -637,7 +555,7 @@ export const FullscreenVideoOverlay: React.FC<FullscreenVideoOverlayProps> = ({
             {/* Rewind 10s */}
             <TouchableOpacity
               onPress={() => {
-                seekTo(Math.max(0, getLivePosition() - 10));
+                seekTo(Math.max(0, position - 10));
                 resetHideTimer();
               }}
               style={styles.secondaryControlBtn}
@@ -664,9 +582,7 @@ export const FullscreenVideoOverlay: React.FC<FullscreenVideoOverlayProps> = ({
             {/* Forward 10s */}
             <TouchableOpacity
               onPress={() => {
-                const dur = getLiveDuration();
-                const pos = getLivePosition();
-                seekTo(dur > 0 ? Math.min(dur, pos + 10) : pos + 10);
+                seekTo(Math.min(duration || 0, position + 10));
                 resetHideTimer();
               }}
               style={styles.secondaryControlBtn}
@@ -675,19 +591,45 @@ export const FullscreenVideoOverlay: React.FC<FullscreenVideoOverlayProps> = ({
             </TouchableOpacity>
           </View>
 
-          {/* Bottom Bar: Isolated 500ms progress subscriber */}
-          <FullscreenProgressBar
-            isMusicMode={isMusicMode}
-            isLive={isLive}
-            overridePosition={overridePosition}
-            overrideDuration={overrideDuration}
-            seekTo={seekTo}
-            onExit={handleExit}
-            onScrubStart={handleScrubStart}
-            onScrubEnd={handleScrubEnd}
-          />
+          {/* Bottom Bar: Time, Slider, Duration & Collapse Icon */}
+          <View style={styles.bottomBar}>
+            {isLive ? (
+              <View style={styles.fullscreenLiveBar}>
+                <View style={styles.liveDot} />
+                <Text style={styles.fullscreenLiveText}>LIVE STREAM</Text>
+              </View>
+            ) : (
+              <>
+                <Text style={styles.timeText}>{formatTime(currentDisplayTime)}</Text>
+
+                <Slider
+                  style={styles.slider}
+                  minimumValue={0}
+                  maximumValue={Math.max(1, duration || 1)}
+                  value={Math.min(Math.max(0, currentDisplayTime), Math.max(1, duration || 1))}
+                  minimumTrackTintColor="#38bdf8"
+                  maximumTrackTintColor="rgba(255, 255, 255, 0.28)"
+                  thumbTintColor="#38bdf8"
+                  onSlidingStart={handleSlidingStart}
+                  onValueChange={handleValueChange}
+                  onSlidingComplete={handleSlidingComplete}
+                />
+
+                <Text style={styles.timeText}>{formatTime(duration || 0)}</Text>
+              </>
+            )}
+
+            {/* Fullscreen Collapse Icon (matches user reference image) */}
+            <TouchableOpacity
+              onPress={handleExit}
+              style={styles.collapseBtn}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+            >
+              <MaterialIcons name="fullscreen-exit" size={28} color="#ffffff" />
+            </TouchableOpacity>
+          </View>
         </Animated.View>
-      </View>
+      </Animated.View>
     </Modal>
   );
 };

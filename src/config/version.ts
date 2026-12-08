@@ -5,10 +5,10 @@
 export const APP_CONFIG = {
   name: 'Shorty',
   baseVersion: '10.0',
-  otaVersion: '10.0.10',
-  releaseTag: 'v10.0.10',
+  otaVersion: '10.0.9',
+  releaseTag: 'v10.0.9',
   releaseName:
-    'Shorty 10.0.10 (Preview): Smooth fullscreen SurfaceView, hysteresis A/V sync & hardware 1080p60 codec priority',
+    'Shorty 10.0.9 (Preview): Fix FullPlayerModal stale visibleRef & Modal onShow spring',
   releaseDate: '2026-12-08',
   channel: 'preview',
 };
