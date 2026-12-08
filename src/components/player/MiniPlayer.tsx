@@ -241,6 +241,14 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({ bottomOffset }) => {
           }).start();
         }
       },
+      onPanResponderTerminate: () => {
+        isDragging.current = false;
+        Animated.spring(translateX, {
+          toValue: 0,
+          useNativeDriver: true,
+          friction: 7,
+        }).start();
+      },
     })
   ).current;
 

@@ -5,10 +5,10 @@
 export const APP_CONFIG = {
   name: 'Shorty',
   baseVersion: '10.0',
-  otaVersion: '10.0.8',
-  releaseTag: 'v10.0.8',
+  otaVersion: '10.0.9',
+  releaseTag: 'v10.0.9',
   releaseName:
-    'Shorty 10.0.8 (Preview): Fix FullPlayerModal expand & auto-minimize race',
+    'Shorty 10.0.9 (Preview): Fix FullPlayerModal stale visibleRef & Modal onShow spring',
   releaseDate: '2026-12-08',
   channel: 'preview',
 };

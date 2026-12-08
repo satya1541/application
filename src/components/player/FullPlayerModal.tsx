@@ -197,10 +197,13 @@ export const FullPlayerModal: React.FC = () => {
   const isClosingRef = useRef(false);
   const isOpenRef = useRef(false);
   const prevVisibleRef = useRef(false);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const showLyricsRef = useRef(showLyrics);
   showLyricsRef.current = showLyrics;
 
   const runOpenSpring = () => {
+    if (!isOpenRef.current || isClosingRef.current) return;
     translateY.stopAnimation();
     Animated.spring(translateY, {
       toValue: 0,
@@ -212,17 +215,23 @@ export const FullPlayerModal: React.FC = () => {
   };
 
   useLayoutEffect(() => {
+    let rafId: number | null = null;
     if (visible && !prevVisibleRef.current) {
       translateY.setValue(screenHeight);
-      runOpenSpring();
+      rafId = requestAnimationFrame(() => {
+        runOpenSpring();
+      });
     }
     prevVisibleRef.current = visible;
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, [visible, screenHeight]);
 
   const animateOpen = () => {
     isClosingRef.current = false;
     isOpenRef.current = true;
-    if (visible) {
+    if (visibleRef.current) {
       runOpenSpring();
     } else {
       setVisible(true);
@@ -283,6 +292,7 @@ export const FullPlayerModal: React.FC = () => {
   }, [visible]);
 
   const collapseToMiniPlayer = () => {
+    if (!isOpenRef.current || isClosingRef.current) return;
     animateClose(1.5);
   };
 
@@ -410,6 +420,7 @@ export const FullPlayerModal: React.FC = () => {
       transparent={true}
       animationType="none"
       statusBarTranslucent={true}
+      onShow={runOpenSpring}
       onRequestClose={collapseToMiniPlayer}
     >
       <View
