@@ -23,6 +23,7 @@ import {
   addOrientationListener,
 } from '@/services/orientationManager';
 import { FullscreenVideoOverlay } from './FullscreenVideoOverlay';
+import { syncVideoPlayerToAudio, VideoSyncState } from '@/services/videoSync';
 
 interface VideoCanvasViewProps {
   videoUrl: string;
@@ -67,6 +68,7 @@ export const VideoCanvasView: React.FC<VideoCanvasViewProps> = React.memo(({
   const isSeekingRef = useRef<boolean>(false);
   const lastSeekTimeRef = useRef<number>(0);
   const seekSafetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncStateRef = useRef<VideoSyncState>({ lastRateChangeAt: 0, lastSeekAt: 0 });
 
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [cardRemountKey, setCardRemountKey] = useState<number>(0);
@@ -128,10 +130,10 @@ export const VideoCanvasView: React.FC<VideoCanvasViewProps> = React.memo(({
     } catch {}
     try {
       p.bufferOptions = {
-        preferredForwardBufferDuration: 20,
-        minBufferForPlayback: 0.25,
+        preferredForwardBufferDuration: 24,
+        minBufferForPlayback: 0.75,
         prioritizeTimeOverSizeThreshold: false,
-        maxBufferBytes: 35 * 1024 * 1024,
+        maxBufferBytes: 30 * 1024 * 1024,
       };
     } catch {}
 
@@ -261,78 +263,21 @@ export const VideoCanvasView: React.FC<VideoCanvasViewProps> = React.memo(({
     }
   }, [isPlaying, player, isCanvasActive]);
 
-  // 5. High-Frequency Micro-Sync Engine (Runs every 200ms when playing, visible & active):
-  // Measures drift against the real, high-resolution audio position.
-  // Because video is muted, we can dynamically vary playback speed (0.7x to 1.35x)
-  // to seamlessly eliminate any buffer delays after seeking without re-buffering!
+  // 5. Smooth Drift Sync Engine (Runs every 500ms with hysteresis & cooldowns):
+  // Prevents ExoPlayer clock/speed thrashing during fullscreen playback while keeping A/V aligned.
   useEffect(() => {
     if (!player || !isCanvasActive || !isPlaying) return;
 
     const syncInterval = setInterval(() => {
       // Allow decoder to settle right after an active seek command
-      if (isSeekingRef.current && Date.now() - lastSeekTimeRef.current < 350) {
+      if (isSeekingRef.current && Date.now() - lastSeekTimeRef.current < 450) {
         return;
       }
 
       try {
-        const audioTime = getExactAudioCurrentTime();
-        const videoTime = player.currentTime;
-
-        if (typeof videoTime !== 'number' || isNaN(videoTime) || videoTime < 0) return;
-        if (typeof audioTime !== 'number' || isNaN(audioTime) || audioTime < 0) return;
-
-        const drift = audioTime - videoTime; // positive: video lagging behind audio
-
-        // Zone 1: Tight Lip Sync (|drift| <= 0.08s / 80ms) -> Perfect sync, keep 1.0x normal speed
-        if (Math.abs(drift) <= 0.08) {
-          if (player.playbackRate !== 1.0) {
-            player.playbackRate = 1.0;
-          }
-        }
-        // Zone 2: Minor lag (80ms to 350ms) -> Gentle 1.12x speedup
-        else if (drift > 0.08 && drift <= 0.35) {
-          if (player.playbackRate !== 1.12) {
-            player.playbackRate = 1.12;
-          }
-        }
-        // Zone 3: Moderate lag (350ms to 1.50s, e.g. after a manual skip or buffer delay)
-        // Muted video catches up ~350ms per second seamlessly without stuttering or re-buffering!
-        else if (drift > 0.35 && drift <= 1.50) {
-          if (player.playbackRate !== 1.35) {
-            player.playbackRate = 1.35;
-          }
-        }
-        // Zone 4: Major lag (> 1.50s, e.g. network stall or huge jump)
-        // Hard-snap currentTime to exact audio time
-        else if (drift > 1.50) {
-          if (player.status === 'readyToPlay') {
-            player.currentTime = audioTime;
-            player.playbackRate = 1.0;
-          } else {
-            player.playbackRate = 1.35;
-          }
-        }
-        // Zone 5: Minor lead (-80ms to -350ms) -> Gentle 0.90x slowdown
-        else if (drift < -0.08 && drift >= -0.35) {
-          if (player.playbackRate !== 0.90) {
-            player.playbackRate = 0.90;
-          }
-        }
-        // Zone 6: Moderate lead (-350ms to -1.50s) -> 0.70x slowdown
-        else if (drift < -0.35 && drift >= -1.50) {
-          if (player.playbackRate !== 0.70) {
-            player.playbackRate = 0.70;
-          }
-        }
-        // Zone 7: Major lead (< -1.50s) -> Hard snap
-        else if (drift < -1.50) {
-          if (player.status === 'readyToPlay') {
-            player.currentTime = audioTime;
-            player.playbackRate = 1.0;
-          }
-        }
+        syncVideoPlayerToAudio(player, getExactAudioCurrentTime(), syncStateRef.current);
       } catch {}
-    }, 200);
+    }, 500);
 
     return () => {
       clearInterval(syncInterval);

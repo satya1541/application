@@ -465,7 +465,7 @@ export const FullPlayerModal: React.FC = () => {
           artistName={currentSong?.artist}
           gradientColors={currentSong?.gradientColors}
           isPlaying={isPlaying}
-          isVisible={visible}
+          isVisible={visible && !shouldPlayOpusVideo}
         >
           <SafeAreaView
             edges={['bottom']}
